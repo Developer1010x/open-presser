@@ -1,29 +1,34 @@
 # OpenPresser
 
-![Rust: from scratch](https://img.shields.io/badge/Rust-from_scratch-000000?logo=rust&logoColor=white) ![Codec: PPMO (middle-out)](https://img.shields.io/badge/Codec-PPMO_(middle--out)-6E40C9) ![Parallel: rayon](https://img.shields.io/badge/Parallel-rayon-DEA584) [![License: MIT](https://img.shields.io/badge/License-MIT-2EA44F)](LICENSE)
+![Rust: from scratch](https://img.shields.io/badge/Rust-from_scratch-000000?logo=rust&logoColor=white) ![Codec: PPMO (middle-out)](https://img.shields.io/badge/Codec-PPMO_(middle--out)-6E40C9) ![Parallel: rayon](https://img.shields.io/badge/Parallel-rayon-DEA584) [![Licence: MIT](https://img.shields.io/badge/Licence-MIT-2EA44F)](LICENSE)
 
 OpenPresser is a from-scratch **lossless compression toolkit** written in Rust,
 built around a "middle-out" bidirectional codec (PPMO — *Presser Middle-Out*).
 It ships a reusable compression library, a command-line tool, and a benchmark
-harness that scores PPMO against `gzip` and `zstd` using a Weissman-style
-metric.
+harness that scores PPMO against `gzip` using a Weissman-style metric, with
+`zstd` shown for comparison.
 
 ## How it works
 
-The PPMO pipeline compresses each block independently so blocks can be encoded
-in parallel with [`rayon`](https://crates.io/crates/rayon):
+PPMO compresses each block independently, so blocks can be encoded in parallel
+with [`rayon`](https://crates.io/crates/rayon):
 
-1. **Block splitting** — the input is chunked into fixed-size blocks
-   (default 64 KiB).
-2. **Middle-out encoding** — each block is encoded *bidirectionally* from a
-   pivot point outward, producing a stream of left tokens and right tokens.
-3. **LZ matching** — repeated sequences are replaced with back-references found
-   via a bounded hash-chain search (`--depth`).
-4. **Huffman coding** — the combined token stream is entropy-coded with a
-   canonical Huffman table that is serialized into the block.
-5. **Framing & checksums** — a `PPMO` header records the block directory, and a
-   CRC32 is stored for the header and for every block so corruption is caught on
-   read.
+1. **Block splitting** — the input is split into blocks (default 64 KiB; the
+   last one may be shorter).
+2. **Pivot selection** — candidate positions every 64 bytes are scored by how
+   much LZ matching a window of up to 512 bytes around them yields. The best one
+   becomes the pivot (the middle of the block if nothing matches).
+3. **LZ matching** — the part before the pivot and the part from the pivot
+   onwards are tokenised separately, each front to back, by greedy LZ77 with a
+   bounded hash-chain search (`--depth`). Matches are 4–258 bytes long, reach at
+   most 32,768 bytes back and never cross the pivot or a block boundary.
+4. **Huffman coding** — the left and right token streams are joined and coded
+   with one canonical Huffman table per block (codes of at most 15 bits), stored
+   in the block. Literals and match lengths are Huffman-coded; match distances
+   are written as raw 16-bit values.
+5. **Framing & checksums** — a `PPMO` header and block directory precede the
+   payloads. One CRC32 covers the first 22 header bytes, and each block has a
+   CRC32 of its uncompressed data. The directory has no checksum of its own.
 
 ### File format
 
@@ -38,6 +43,9 @@ in parallel with [`rayon`](https://crates.io/crates/rayon):
 26  N×12 Block directory: (compressed_len u32, uncompressed_len u32, crc32 u32)
  —    —  Block payloads (concatenated)
 ```
+
+The byte-level layout of a block payload is described in
+[docs/DESIGN.md](docs/DESIGN.md#container-format).
 
 ## Project layout
 
@@ -72,23 +80,31 @@ openpresser info       output.ppmo
 # Verify integrity: decompress every block and check its CRC32
 openpresser verify     output.ppmo
 
-# Benchmark PPMO vs gzip vs zstd and print a Weissman score
-openpresser bench      input.txt [--iters 3]
-openpresser score      input.txt
+# Benchmark PPMO, gzip and zstd and print a Weissman score
+openpresser bench      input.txt [--iters 3]   # average of N timed runs
+openpresser score      input.txt               # same, with one timed run
 ```
+
+`decompress` also prints per-block diagnostic lines to standard error.
+
+The benchmark times compression only. PPMO runs with its default options
+(parallel), gzip at the `flate2` default level and zstd at level 3. The score is
+`W = (r / r_gzip) × (ln(s / s_gzip) + 1)`, where `r` is the compression ratio and
+`s` the throughput of PPMO.
 
 ### `info` / `verify`
 
 `openpresser info` parses only the header and block directory, so it reports the
-block count, configured block size, original/compressed sizes, compression ratio
-and percentage of space saved without paying the cost of a full decompression —
-handy for large archives.
+format version, parallel flag, block count, configured block size,
+original/compressed sizes, compression ratio and percentage of space saved
+without decompressing anything. It does not check the block payloads.
 
 `openpresser verify` performs a complete integrity pass: it decompresses every
 block, compares each block's CRC32 against the stored value, and confirms the
-reconstructed length matches the header. Decompressed bytes are discarded as the
-pass proceeds, so peak memory stays bounded by a single block rather than the
-whole output.
+reconstructed length matches the header. It keeps only one decoded block at a
+time rather than the whole output, although the CLI reads the whole archive into
+memory. It is a check against accidental damage, not tampering: see
+[Limitations](#limitations).
 
 ## Library usage
 
@@ -115,17 +131,38 @@ verify(&compressed).unwrap();
 | Field        | Default | Meaning                                        |
 |--------------|---------|------------------------------------------------|
 | `block_size` | `65536` | Block size in bytes.                           |
-| `max_depth`  | `32`    | Hash-chain search depth for LZ matching.       |
+| `max_depth`  | `32`    | Hash-chain entries examined per position.      |
 | `parallel`   | `true`  | Compress blocks in parallel via `rayon`.       |
+
+The first chain entry examined is the current position itself, so a depth of 0 or
+1 finds no matches.
+
+## Limitations
+
+- Do not open untrusted archives. Crafted or damaged input can make
+  `decompress` and `verify` panic, or loop while memory grows.
+- `verify` and `decompress` ignore any bytes after the last block.
+- `--block-kb 0` panics on non-empty input. Block sizes of 4 GiB or more do not
+  fit the 32-bit header fields.
 
 ## Testing & benchmarks
 
 ```sh
-cargo test                       # unit + round-trip integration tests
+cargo test                       # unit, round-trip and documentation tests
 cargo bench -p engine            # criterion micro-benchmarks
 ```
 
-## License
+One test, `decompress_cli_compressed_file`, reads `dickens.txt` from a
+hard-coded absolute path and fails where that path does not exist. Two other
+tests that use the file look for it relative to the crate directory and pass
+without doing anything when run by `cargo test`.
+
+## Documentation
+
+- [Requirements](docs/REQUIREMENTS.md)
+- [Design](docs/DESIGN.md)
+
+## Licence
 
 MIT, see [LICENSE](LICENSE).
 

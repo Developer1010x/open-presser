@@ -1,0 +1,55 @@
+# Requirements
+
+These requirements were written from the existing code. They describe what it
+does, not an earlier specification.
+
+## Purpose
+
+Lossless compression of files and byte buffers with a custom codec (PPMO), and
+comparison of that codec with gzip and zstd.
+
+## Users
+
+- Command-line users who compress, restore and check files.
+- Rust developers who call the `engine` library.
+- Anyone studying or measuring the codec.
+
+## Functional requirements
+
+| ID | The software shall | Where in the code |
+|----|--------------------|-------------------|
+| F1 | Compress a buffer or file into a PPMO archive | `engine/src/compress.rs`, `block.rs`; `cli/src/main.rs` (`compress`) |
+| F2 | Restore the original bytes from an archive | `engine/src/decompress.rs`; CLI `decompress` |
+| F3 | Let the user set block size, search depth and parallelism | `CompressOptions` in `compress.rs`; `--block-kb`, `--depth`, `--no-parallel` |
+| F4 | Report archive metadata without decoding blocks | `inspect` in `engine/src/info.rs`; CLI `info` |
+| F5 | Verify every block of an archive | `verify` in `info.rs`; CLI `verify` |
+| F6 | Reject a bad magic number, version or header checksum | `read_header` in `engine/src/format.rs` |
+| F7 | Benchmark PPMO, gzip and zstd and print a Weissman score | `weissman/src/lib.rs`; CLI `bench`, `score` |
+
+Paths are relative to `crates/`.
+
+## Non-functional requirements
+
+| ID | Requirement | How it is checked |
+|----|-------------|-------------------|
+| N1 | Lossless round trip | Round-trip tests in `engine/src/lib.rs`, `lz.rs`, `middle_out.rs` and `huffman.rs` (`cargo test`) |
+| N2 | Accidental corruption and truncation are detected | `verify_detects_corruption` and `verify_detects_truncation` in `info.rs`, which cover one case each. Some damage may instead cause a panic or loop (N5) |
+| N3 | Blocks can be compressed in parallel with the same restored output | `parallel_equals_sequential` in `lib.rs` |
+| N4 | Compression speed and ratio can be measured | `openpresser bench`; `cargo bench -p engine`. No target values are set |
+| N5 | Safe handling of untrusted archives | Not met and not tested (see the README's Limitations) |
+
+## Environment
+
+- Rust (2021 edition) and Cargo. No minimum Rust version is declared.
+- A C compiler, as the `zstd` dependency builds the C zstd library.
+- Dependency versions are locked in `Cargo.lock`.
+
+## Out of scope
+
+The code does not provide:
+
+- encryption or authentication;
+- archives of several files or directories, or file metadata;
+- streaming: inputs and archives are held in memory;
+- parallel decompression;
+- compatibility with gzip, zstd or other formats.
