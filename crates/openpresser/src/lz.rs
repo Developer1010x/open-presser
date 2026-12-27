@@ -4,6 +4,8 @@
 //! Minimum match length = 4.  Maximum match length = 258.
 //! Maximum match distance = 32768.
 
+use crate::EngineError;
+
 pub const MIN_MATCH: usize = 4;
 pub const MAX_MATCH: usize = 258;
 pub const MAX_DIST: usize = 32768;
@@ -129,38 +131,47 @@ pub fn tokenise(data: &[u8], max_depth: usize) -> Vec<Token> {
     tokens
 }
 
-/// Decode a token stream back into bytes.
-pub fn detokenise(tokens: &[Token], capacity_hint: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(capacity_hint);
+/// Decode a token stream back into bytes: exactly `expected_len` of them.
+///
+/// A copy must start inside what this call has already produced, and be at
+/// least [`MIN_MATCH`] bytes long. The output never grows past
+/// `expected_len`, and ending short of it is an error too.
+pub fn detokenise(tokens: &[Token], expected_len: usize) -> Result<Vec<u8>, EngineError> {
+    // Every token makes at least one byte, so more tokens than bytes cannot
+    // be right, and the list that is really there bounds the allocation.
+    if tokens.len() > expected_len {
+        return Err(EngineError::LengthMismatch);
+    }
+    let mut out = Vec::with_capacity(expected_len.min(tokens.len().saturating_mul(MAX_MATCH)));
     for tok in tokens {
         match tok {
-            Token::Literal(b) => out.push(*b),
+            Token::Literal(b) => {
+                if out.len() >= expected_len {
+                    return Err(EngineError::LengthMismatch);
+                }
+                out.push(*b);
+            }
             Token::Match { distance, length } => {
                 let dist = *distance as usize;
                 let len = *length as usize;
-                if dist == 0 || dist > out.len() {
-                    // Degenerate: copy from start of buffer (shouldn't normally happen)
-                    let safe_dist = dist.max(1).min(out.len().max(1));
-                    let start = out.len().saturating_sub(safe_dist);
-                    for i in 0..len {
-                        let b = if out.is_empty() {
-                            0
-                        } else {
-                            out[start + i % safe_dist]
-                        };
-                        out.push(b);
-                    }
-                } else {
-                    let start = out.len() - dist;
-                    for i in 0..len {
-                        let b = out[start + i % dist];
-                        out.push(b);
-                    }
+                if dist == 0 || dist > out.len() || !(MIN_MATCH..=MAX_MATCH).contains(&len) {
+                    return Err(EngineError::InvalidMatch);
+                }
+                if len > expected_len - out.len() {
+                    return Err(EngineError::LengthMismatch);
+                }
+                let start = out.len() - dist;
+                for i in 0..len {
+                    let b = out[start + i % dist];
+                    out.push(b);
                 }
             }
         }
     }
-    out
+    if out.len() != expected_len {
+        return Err(EngineError::LengthMismatch);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -174,7 +185,7 @@ mod tests {
         // Must have at least one Match token
         assert!(tokens.iter().any(|t| matches!(t, Token::Match { .. })));
         // Round-trip
-        let out = detokenise(&tokens, data.len());
+        let out = detokenise(&tokens, data.len()).unwrap();
         assert_eq!(out, data);
     }
 
@@ -194,7 +205,7 @@ mod tests {
     fn round_trip_all_literals() {
         let data: Vec<u8> = (0..=255u8).collect();
         let tokens = tokenise(&data, 32);
-        let out = detokenise(&tokens, data.len());
+        let out = detokenise(&tokens, data.len()).unwrap();
         assert_eq!(out, data);
     }
 
@@ -202,7 +213,7 @@ mod tests {
     fn round_trip_long_run() {
         let data = vec![0x42u8; 1024];
         let tokens = tokenise(&data, 32);
-        let out = detokenise(&tokens, data.len());
+        let out = detokenise(&tokens, data.len()).unwrap();
         assert_eq!(out, data);
     }
 }

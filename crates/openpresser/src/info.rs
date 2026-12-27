@@ -18,6 +18,7 @@
 
 use crate::{
     block::decompress_block,
+    decompress::DecodeLimits,
     format::{crc32, read_header},
     EngineError,
 };
@@ -80,44 +81,36 @@ pub fn inspect(input: &[u8]) -> Result<ArchiveInfo, EngineError> {
     })
 }
 
-/// Fully verify the integrity of a PPMO archive.
+/// Fully verify the integrity of a PPMO archive, within the default
+/// [`DecodeLimits`].
 ///
 /// Every block is decompressed and its CRC32 is compared against the value
-/// stored in the block directory, and the reconstructed total length is checked
-/// against the header's `original_size`. The decompressed bytes are discarded
-/// as the pass proceeds, so peak memory stays bounded by a single block rather
+/// stored in the block directory. The decompressed bytes are discarded as
+/// the pass proceeds, so peak memory stays bounded by a single block rather
 /// than the whole output.
 ///
 /// Returns the validated [`ArchiveInfo`] on success, or the first
-/// [`EngineError`] encountered.
+/// [`EngineError`] encountered. Like [`crate::decompress`], it answers any
+/// input with `Ok` or `Err`.
 pub fn verify(input: &[u8]) -> Result<ArchiveInfo, EngineError> {
+    verify_with_limits(input, &DecodeLimits::default())
+}
+
+/// [`verify`] with limits of the caller's choosing.
+pub fn verify_with_limits(input: &[u8], limits: &DecodeLimits) -> Result<ArchiveInfo, EngineError> {
     let (header, directory, mut data_offset) = read_header(input)?;
+    limits.check(&header, &directory)?;
 
-    let mut total: u64 = 0;
-    for (i, entry) in directory.iter().enumerate() {
+    for entry in &directory {
+        // `read_header` has checked that the blocks fill the input exactly,
+        // and that their lengths add up to the size in the header.
         let end = data_offset + entry.compressed_len as usize;
-        if end > input.len() {
-            return Err(EngineError::DecompressError(format!(
-                "block {i}: truncated block data"
-            )));
-        }
-        let block_data = &input[data_offset..end];
-
-        let raw = decompress_block(block_data, entry.uncompressed_len as usize)?;
+        let raw = decompress_block(&input[data_offset..end], entry.uncompressed_len as usize)?;
         if crc32(&raw) != entry.crc32 {
             return Err(EngineError::ChecksumMismatch);
         }
-
-        total += raw.len() as u64;
         data_offset = end;
         // `raw` is dropped here, keeping peak memory to a single block.
-    }
-
-    if total != header.original_size {
-        return Err(EngineError::DecompressError(format!(
-            "size mismatch: header claims {} bytes, blocks sum to {}",
-            header.original_size, total
-        )));
     }
 
     inspect(input)

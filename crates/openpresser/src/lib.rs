@@ -25,21 +25,66 @@ pub mod lz;
 pub mod middle_out;
 
 pub use compress::{compress, CompressOptions};
-pub use decompress::decompress;
-pub use info::{inspect, verify, ArchiveInfo};
+pub use decompress::{decompress, decompress_with_limits, DecodeLimits};
+pub use info::{inspect, verify, verify_with_limits, ArchiveInfo};
 
 use thiserror::Error;
 
+/// Why an archive or a block was refused.
+///
+/// No variant carries anything read from the input: an error can be logged
+/// or shown without showing a byte of somebody's data.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum EngineError {
-    #[error("invalid header: {0}")]
-    InvalidHeader(String),
+    /// The input does not start with the PPMO magic bytes.
+    #[error("not a PPMO archive")]
+    BadMagic,
 
+    /// A format version this code does not read.
+    #[error("unsupported PPMO format version")]
+    UnsupportedVersion,
+
+    /// The header, or the decoded bytes of a block, do not match their
+    /// stored CRC32.
     #[error("CRC32 checksum mismatch")]
     ChecksumMismatch,
 
-    #[error("decompression error: {0}")]
-    DecompressError(String),
+    /// The header or the block directory contradicts itself: a block size of
+    /// zero, a block longer than the block size, or lengths that do not add
+    /// up to the stated size.
+    #[error("the archive header is not valid")]
+    InvalidHeader,
+
+    /// The input ends before the data it announces.
+    #[error("the input ends too early")]
+    Truncated,
+
+    /// There are bytes after the end of the archive or of a block.
+    #[error("bytes after the end of the data")]
+    TrailingData,
+
+    /// The archive, or one block of it, is larger than the caller allows.
+    #[error("larger than the limits allow")]
+    LimitExceeded,
+
+    /// The code table of a block is not a valid prefix code.
+    #[error("the code table of a block is not valid")]
+    InvalidTable,
+
+    /// The bits of a block hold a code that is not in its table.
+    #[error("a code in a block is not valid")]
+    InvalidCode,
+
+    /// A copy reaches before the start of its part, or copies fewer bytes
+    /// than the shortest copy.
+    #[error("a copy in a block is not valid")]
+    InvalidMatch,
+
+    /// A block does not decode to the length it should, or its two parts do
+    /// not meet at the pivot.
+    #[error("a block does not have the stated length")]
+    LengthMismatch,
 
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),

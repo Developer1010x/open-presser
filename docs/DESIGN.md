@@ -57,4 +57,4 @@ ends the block. Each match symbol is followed by a 16-bit distance.
 | Greedy matching with bounded depth | Simple, and search work is limited | Longer matches can be missed |
 | Raw 16-bit distances | Simple token coding | Larger output than entropy-coded distances would be expected to give |
 | One Huffman table for literals and lengths, canonical codes | Only symbols and code lengths are stored | Three bytes per used symbol in every block |
-| CRC32 per block over uncompressed data | Detects accidental decoding errors | Checked only after decoding; no protection against tampering; the directory has no checksum |
+| CRC32 per block over uncompressed data | Detects accidental decoding errors | Checked only after decoding; no protection against tampering; the directory has no checksum of its own, but its lengths must add up to the header's size and fill the input exactly |
