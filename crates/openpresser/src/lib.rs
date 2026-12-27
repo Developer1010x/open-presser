@@ -174,9 +174,25 @@ mod integration_tests {
         let compressed = compress(&data, &opts).expect("compress failed");
 
         // A file of this test run's own, in the system's temporary folder.
-        let path =
-            std::env::temp_dir().join(format!("openpresser-roundtrip-{}.ppmo", std::process::id()));
-        std::fs::write(&path, &compressed).expect("write failed");
+        // `create_new` makes it and fails if the name is there already, so
+        // the test never writes into a file, or through a link, that it did
+        // not make itself. The time in the name keeps two runs apart where
+        // process ids can repeat, as between containers that share a folder.
+        use std::io::Write;
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("the clock is after 1970")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "openpresser-roundtrip-{}-{nanos}.ppmo",
+            std::process::id()
+        ));
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .and_then(|mut file| file.write_all(&compressed))
+            .expect("write failed");
         let read_back = std::fs::read(&path);
         let _ = std::fs::remove_file(&path);
         let read_back = read_back.expect("read failed");
