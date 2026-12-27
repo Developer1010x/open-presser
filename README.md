@@ -168,8 +168,8 @@ the input.
 - A valid archive can expand a great deal, and every block costs a table of
   32,768 entries to decode, however small the block. Set `DecodeLimits` for
   input from somebody else.
-- `--block-kb 0` panics on non-empty input. Block sizes of 4 GiB or more do not
-  fit the 32-bit header fields.
+- A block size must be between 1 byte and 4 GiB less one byte: the header
+  holds it in 32 bits. `compress` refuses anything else.
 
 ## Testing & benchmarks
 

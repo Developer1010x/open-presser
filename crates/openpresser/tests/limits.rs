@@ -133,3 +133,30 @@ fn what_the_compressor_makes_is_accepted_in_every_small_shape() {
         }
     }
 }
+
+/// `compress` never writes an archive the decoder would refuse: a block size
+/// the header cannot hold is turned away before anything is made.
+#[test]
+fn a_block_size_the_format_cannot_hold_is_refused_by_compress() {
+    assert!(matches!(
+        compress(b"abc", &options(0)),
+        Err(EngineError::InvalidOptions)
+    ));
+    assert!(matches!(
+        compress(b"", &options(0)),
+        Err(EngineError::InvalidOptions)
+    ));
+
+    // The largest size that fits is taken, and what it makes is read back.
+    let archive = compress(b"abc", &options(u32::MAX as usize)).unwrap();
+    assert_eq!(decompress(&archive).unwrap(), b"abc");
+
+    // One more does not fit in 32 bits. (No such number on a 32-bit machine.)
+    #[cfg(target_pointer_width = "64")]
+    for too_big in [1usize << 32, (1usize << 32) + 65536, usize::MAX] {
+        assert!(matches!(
+            compress(b"abc", &options(too_big)),
+            Err(EngineError::InvalidOptions)
+        ));
+    }
+}

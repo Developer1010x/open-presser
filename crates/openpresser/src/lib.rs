@@ -86,6 +86,11 @@ pub enum EngineError {
     #[error("a block does not have the stated length")]
     LengthMismatch,
 
+    /// The options given to `compress` cannot be written in the format: a
+    /// block size of zero or of 4 GiB and more, or too many blocks.
+    #[error("the compression options cannot be used")]
+    InvalidOptions,
+
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }

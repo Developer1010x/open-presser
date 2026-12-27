@@ -305,8 +305,10 @@ impl<'a> BitReader<'a> {
     }
 
     /// How many bits are left to read, in the accumulator and behind it.
-    fn bits_left(&self) -> usize {
-        self.bits as usize + (self.data.len() - self.pos) * 8
+    /// In 64 bits: on a 32-bit machine a slice can hold more bits than a
+    /// `usize` can count.
+    fn bits_left(&self) -> u64 {
+        u64::from(self.bits) + (self.data.len() - self.pos) as u64 * 8
     }
 
     /// Read exactly `n` bits as a u32.
@@ -434,6 +436,9 @@ pub fn encode_tokens(tokens: &[Token]) -> (HuffmanTable, Vec<u8>) {
     (table, bw.finish())
 }
 
+/// Room for this many tokens is taken before the first one is read.
+const FIRST_TOKENS: usize = 4096;
+
 /// Decode bitstream → tokens using `table`.
 ///
 /// `max_tokens` is the most tokens the block can hold: every token stands
@@ -446,16 +451,17 @@ pub fn decode_tokens(
     max_tokens: usize,
 ) -> Result<Vec<Token>, EngineError> {
     let mut br = BitReader::new(bitstream);
-    // Not `max_tokens` up front: that number comes from the input. A token
-    // takes at least one bit, so the bits that are really there bound it too.
-    let mut tokens = Vec::with_capacity(max_tokens.min(bitstream.len().saturating_mul(8)));
+    // A small start, grown as tokens are really read. `max_tokens` comes
+    // from the input, and even the number of bits is far more than most
+    // streams hold in tokens: neither is a reason to take memory.
+    let mut tokens = Vec::with_capacity(max_tokens.min(FIRST_TOKENS));
 
     loop {
         let bits32 = br.peek32();
         let (sym, len) = table.decode_symbol(bits32)?;
         // `peek32` fills in zeros past the end. A code that needs more bits
         // than are left was read from that filling, not from the input.
-        if len as usize > br.bits_left() {
+        if u64::from(len) > br.bits_left() {
             return Err(EngineError::Truncated);
         }
         br.consume(len);

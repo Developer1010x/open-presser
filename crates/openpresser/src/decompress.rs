@@ -13,10 +13,11 @@ use crate::{
 /// small input cannot make the decoder take a large amount of memory.
 ///
 /// Decoding is safe without them too, in the sense that memory is taken only
-/// as bytes are really decoded, never on a number in the header. But a valid
-/// archive can still expand a great deal (text of one repeated byte shrinks
-/// more than a hundred times), and only the caller knows how much is too
-/// much.
+/// for what was really decoded, never on a number in the header alone. But a
+/// valid archive can still expand a great deal (text of one repeated byte
+/// shrinks more than a hundred times), and while a block is decoded its list
+/// of tokens can take several times the block's size. Only the caller knows
+/// how much is too much.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DecodeLimits {
     /// The largest block, in bytes after decoding. One block is decoded in

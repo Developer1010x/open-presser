@@ -137,12 +137,22 @@ pub fn tokenise(data: &[u8], max_depth: usize) -> Vec<Token> {
 /// least [`MIN_MATCH`] bytes long. The output never grows past
 /// `expected_len`, and ending short of it is an error too.
 pub fn detokenise(tokens: &[Token], expected_len: usize) -> Result<Vec<u8>, EngineError> {
-    // Every token makes at least one byte, so more tokens than bytes cannot
-    // be right, and the list that is really there bounds the allocation.
-    if tokens.len() > expected_len {
+    // What the tokens will make is added up before any memory is taken for
+    // it. `expected_len` is a number the sender wrote; the tokens are what
+    // the sender really sent. Only when the two agree is that much reserved,
+    // and then it is filled to the last byte.
+    let mut total: usize = 0;
+    for tok in tokens {
+        let makes = match tok {
+            Token::Literal(_) => 1,
+            Token::Match { length, .. } => *length as usize,
+        };
+        total = total.saturating_add(makes);
+    }
+    if total != expected_len {
         return Err(EngineError::LengthMismatch);
     }
-    let mut out = Vec::with_capacity(expected_len.min(tokens.len().saturating_mul(MAX_MATCH)));
+    let mut out = Vec::with_capacity(expected_len);
     for tok in tokens {
         match tok {
             Token::Literal(b) => {

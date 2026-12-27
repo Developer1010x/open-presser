@@ -125,7 +125,8 @@ fn cmd_compress(
     let pb = progress_bar(data.len() as u64, "Compressing");
 
     let opts = CompressOptions {
-        block_size: block_kb * 1024,
+        // A size that does not fit is given as it is; `compress` refuses it.
+        block_size: block_kb.saturating_mul(1024),
         max_depth: depth,
         parallel,
     };
