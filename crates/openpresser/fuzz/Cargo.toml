@@ -1,0 +1,56 @@
+[package]
+name = "openpresser-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+# A workspace of its own: fuzzing needs a nightly compiler and a sanitizer,
+# and must not be built by `cargo test --all` at the repository root.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+# Without the `parallel` feature: one input is decoded on one thread, so a
+# crash points at one input and a run can be repeated exactly.
+[dependencies.openpresser]
+path = ".."
+default-features = false
+
+[[bin]]
+name = "decompress"
+path = "fuzz_targets/decompress.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "decompress_block"
+path = "fuzz_targets/decompress_block.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deserialise_table"
+path = "fuzz_targets/deserialise_table.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "roundtrip"
+path = "fuzz_targets/roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "structured"
+path = "fuzz_targets/structured.rs"
+test = false
+doc = false
+bench = false
