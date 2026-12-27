@@ -99,6 +99,10 @@ pub fn decode_bidirectional(
     };
     let mut out = detokenise(left_tokens, pivot)?;
     let right = detokenise(right_tokens, right_len)?;
+    // The left part was given room for itself alone. Room for the right
+    // part is asked for in the way that can say no, as in `detokenise`.
+    out.try_reserve_exact(right.len())
+        .map_err(|_| EngineError::LimitExceeded)?;
     out.extend_from_slice(&right);
     Ok(out)
 }
