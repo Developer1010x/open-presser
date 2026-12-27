@@ -1,16 +1,16 @@
-/// openpresser — OpenPresser compression CLI
-///
-/// Commands:
-///   openpresser compress   <input> <output> [--block-kb 64] [--depth 32] [--no-parallel]
-///   openpresser decompress <input> <output>
-///   openpresser bench      <input> [--iters 3]
-///   openpresser score      <input>
-///   openpresser info       <input>
-///   openpresser verify     <input>
+//! openpresser — OpenPresser compression CLI
+//!
+//! Commands:
+//!   openpresser compress   <input> <output> [--block-kb 64] [--depth 32] [--no-parallel]
+//!   openpresser decompress <input> <output>
+//!   openpresser bench      <input> [--iters 3]
+//!   openpresser score      <input>
+//!   openpresser info       <input>
+//!   openpresser verify     <input>
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use engine::{compress, decompress, inspect, verify, ArchiveInfo, CompressOptions};
+use openpresser::{compress, decompress, inspect, verify, ArchiveInfo, CompressOptions};
 use indicatif::{ProgressBar, ProgressStyle};
 use std::path::PathBuf;
 use std::time::Instant;

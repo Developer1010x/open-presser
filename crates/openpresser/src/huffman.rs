@@ -1,18 +1,18 @@
-/// Canonical Huffman coding (RFC 1951 compatible).
-///
-/// Symbol space:
-///   0..=255  — literal bytes
-///   256      — end-of-block marker
-///   257..=270 — match lengths (length = symbol - 257 + MIN_MATCH, with overflow handled)
-///   (distances encoded as raw 16-bit integers inline)
-///
-/// Actually, for simplicity MOLZ encodes tokens as follows:
-///   - Literal: symbol = byte value (0..=255)
-///   - Match:   symbol = 256 + length (length 4..=258 → symbols 260..=514), distance as raw 15-bit value
-///   - EOB:     symbol = 515 (= 256 + MAX_MATCH + 1, safely above all match symbols)
-///
-/// Max code length = 15 bits (Package-Merge clamped).
-/// MSB-first bitstream.
+//! Canonical Huffman coding (RFC 1951 compatible).
+//!
+//! Symbol space:
+//!   0..=255  — literal bytes
+//!   256      — end-of-block marker
+//!   257..=270 — match lengths (length = symbol - 257 + MIN_MATCH, with overflow handled)
+//!   (distances encoded as raw 16-bit integers inline)
+//!
+//! Actually, for simplicity MOLZ encodes tokens as follows:
+//!   - Literal: symbol = byte value (0..=255)
+//!   - Match:   symbol = 256 + length (length 4..=258 → symbols 260..=514), distance as raw 15-bit value
+//!   - EOB:     symbol = 515 (= 256 + MAX_MATCH + 1, safely above all match symbols)
+//!
+//! Max code length = 15 bits (Package-Merge clamped).
+//! MSB-first bitstream.
 
 use crate::EngineError;
 
@@ -228,6 +228,12 @@ pub struct BitWriter {
     bits: u32, // bits in accumulator
 }
 
+impl Default for BitWriter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl BitWriter {
     pub fn new() -> Self {
         BitWriter { buf: Vec::new(), acc: 0, bits: 0 }
@@ -434,7 +440,7 @@ pub fn decode_tokens(
             tokens.push(Token::Literal(sym as u8));
         } else {
             // Match: sym = 256 + length
-            let length = (sym - 256) as u16;
+            let length = sym - 256;
             let distance = br.read_bits(16)? as u16;
             tokens.push(Token::Match { distance, length });
         }

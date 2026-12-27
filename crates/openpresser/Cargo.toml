@@ -1,0 +1,27 @@
+[package]
+name         = "openpresser"
+description  = "PPMO: a lossless block compressor (LZ77 matching from a pivot, then Huffman coding)"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+readme       = "../../README.md"
+keywords     = ["compression", "lossless", "huffman", "lz77"]
+categories   = ["compression"]
+
+[features]
+default  = ["parallel"]
+# Compress the blocks of one input on several threads.
+parallel = ["dep:rayon"]
+
+[dependencies]
+rayon     = { workspace = true, optional = true }
+thiserror = { workspace = true }
+
+[[bench]]
+name    = "compression"
+harness = false
+
+[dev-dependencies]
+criterion = { workspace = true }

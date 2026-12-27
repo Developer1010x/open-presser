@@ -1,14 +1,19 @@
-/// OpenPresser Middle-Out (PPMO) compression engine.
-///
-/// Public API:
-/// ```
-/// use engine::{compress, decompress, CompressOptions};
-///
-/// let opts = CompressOptions::default();
-/// let compressed = compress(b"hello world", &opts).unwrap();
-/// let original   = decompress(&compressed).unwrap();
-/// assert_eq!(original, b"hello world");
-/// ```
+//! OpenPresser Middle-Out (PPMO) compression engine.
+//!
+//! Public API:
+//! ```
+//! use openpresser::{compress, decompress, CompressOptions};
+//!
+//! let opts = CompressOptions::default();
+//! let compressed = compress(b"hello world", &opts).unwrap();
+//! let original   = decompress(&compressed).unwrap();
+//! assert_eq!(original, b"hello world");
+//! ```
+//!
+//! The `parallel` feature (on by default) compresses the blocks of one input
+//! on several threads. Without it the same bytes are produced on one thread.
+
+#![forbid(unsafe_code)]
 
 pub mod block;
 pub mod compress;
@@ -128,46 +133,53 @@ mod integration_tests {
         assert_eq!(recovered, data);
     }
 
+    /// The sample text that ships with the repository. A test that needs it
+    /// fails when it is missing: a test that passes without running is worse
+    /// than none.
+    fn dickens() -> Vec<u8> {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/dickens.txt");
+        std::fs::read(path).expect("testdata/dickens.txt is part of the repository")
+    }
+
     #[test]
     fn dickens_file_round_trip() {
-        // Read the dickens test corpus if available
-        if let Ok(data) = std::fs::read("testdata/dickens.txt") {
-            round_trip(&data, false);
-            round_trip(&data, true);
-        }
+        let data = dickens();
+        round_trip(&data, false);
+        round_trip(&data, true);
     }
 
     #[test]
     fn dickens_file_round_trip_via_file() {
-        // Mimics CLI: compress, write to file, read file, decompress
-        if let Ok(data) = std::fs::read("testdata/dickens.txt") {
-            let opts = CompressOptions {
-                parallel: true,
-                block_size: 65536,
-                max_depth: 32,
-            };
-            let compressed = compress(&data, &opts).expect("compress failed");
+        // Mimics the CLI: compress, write to a file, read it back, decompress.
+        let data = dickens();
+        let opts = CompressOptions {
+            parallel: true,
+            block_size: 65536,
+            max_depth: 32,
+        };
+        let compressed = compress(&data, &opts).expect("compress failed");
 
-            // Write to file and read back (like CLI does)
-            let tmp_path = "/tmp/dickens_test_roundtrip.ppmo";
-            std::fs::write(tmp_path, &compressed).expect("write failed");
-            let read_back = std::fs::read(tmp_path).expect("read failed");
+        // A file of this test run's own, in the system's temporary folder.
+        let path = std::env::temp_dir().join(format!(
+            "openpresser-roundtrip-{}.ppmo",
+            std::process::id()
+        ));
+        std::fs::write(&path, &compressed).expect("write failed");
+        let read_back = std::fs::read(&path);
+        let _ = std::fs::remove_file(&path);
+        let read_back = read_back.expect("read failed");
 
-            assert_eq!(compressed, read_back, "file I/O corrupted data");
+        assert_eq!(compressed, read_back, "file I/O corrupted data");
 
-            let recovered = decompress(&read_back).expect("decompress of file data failed");
-            assert_eq!(recovered, data, "round-trip via file failed");
-        }
+        let recovered = decompress(&read_back).expect("decompress of file data failed");
+        assert_eq!(recovered, data, "round-trip via file failed");
     }
 
     #[test]
-    fn decompress_cli_compressed_file() {
-        // Compress dickens.txt with default options, then decompress and verify round-trip
-        let original = std::fs::read("/home/hacker69i/Desktop/project/pied-piper/testdata/dickens.txt")
-            .expect("Cannot read testdata/dickens.txt");
-        let opts = CompressOptions::default();
-        let compressed = compress(&original, &opts).expect("compression failed");
-        eprintln!("Compressed dickens.txt: {} -> {} bytes", original.len(), compressed.len());
+    fn dickens_with_default_options() {
+        let original = dickens();
+        let compressed = compress(&original, &CompressOptions::default()).expect("compression failed");
+        assert!(compressed.len() < original.len(), "English text must shrink");
         let recovered = decompress(&compressed).expect("decompress failed");
         assert_eq!(recovered.len(), original.len(), "length mismatch");
         assert_eq!(recovered, original, "data mismatch");

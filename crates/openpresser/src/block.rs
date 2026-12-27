@@ -1,11 +1,11 @@
-/// Block splitting and parallel compression.
-///
-/// Per-block wire format:
-///   [u32 LE pivot]
-///   [u32 LE left_token_count]
-///   [u16 LE Huffman table entry count]
-///   [(symbol u16 LE, len u8) × count]   — Huffman table
-///   [bitstream]                          — combined (left ++ right) Huffman-coded tokens
+//! Block splitting and parallel compression.
+//!
+//! Per-block wire format:
+//!   [u32 LE pivot]
+//!   [u32 LE left_token_count]
+//!   [u16 LE Huffman table entry count]
+//!   [(symbol u16 LE, len u8) × count]   — Huffman table
+//!   [bitstream]                          — combined (left ++ right) Huffman-coded tokens
 
 use crate::{
     compress::CompressOptions,
@@ -74,18 +74,30 @@ pub fn split_into_blocks(data: &[u8], block_size: usize) -> Vec<&[u8]> {
     data.chunks(block_size).collect()
 }
 
+#[cfg(feature = "parallel")]
+fn compress_each(blocks: &[&[u8]], opts: &CompressOptions) -> Vec<Vec<u8>> {
+    if opts.parallel && blocks.len() > 1 {
+        use rayon::prelude::*;
+        blocks.par_iter().map(|b| compress_block(b, opts)).collect()
+    } else {
+        blocks.iter().map(|b| compress_block(b, opts)).collect()
+    }
+}
+
+/// Without the `parallel` feature every block is compressed on this thread,
+/// whatever the options ask for. The bytes produced are the same.
+#[cfg(not(feature = "parallel"))]
+fn compress_each(blocks: &[&[u8]], opts: &CompressOptions) -> Vec<Vec<u8>> {
+    blocks.iter().map(|b| compress_block(b, opts)).collect()
+}
+
 /// Compress all blocks, optionally in parallel.
 /// Returns `(compressed_blocks, block_entries)`.
 pub fn compress_blocks(
     blocks: &[&[u8]],
     opts: &CompressOptions,
 ) -> (Vec<Vec<u8>>, Vec<BlockEntry>) {
-    let compressed: Vec<Vec<u8>> = if opts.parallel && blocks.len() > 1 {
-        use rayon::prelude::*;
-        blocks.par_iter().map(|b| compress_block(b, opts)).collect()
-    } else {
-        blocks.iter().map(|b| compress_block(b, opts)).collect()
-    };
+    let compressed = compress_each(blocks, opts);
 
     let entries: Vec<BlockEntry> = compressed
         .iter()

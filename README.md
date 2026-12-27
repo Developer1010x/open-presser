@@ -51,9 +51,9 @@ The byte-level layout of a block payload is described in
 
 ```
 crates/
-  engine/    PPMO codec: blocks, middle-out, LZ, Huffman, framing, inspect/verify
-  weissman/  Weissman-score benchmark vs. gzip + zstd
-  cli/       `openpresser` command-line front-end
+  openpresser/  PPMO codec: blocks, middle-out, LZ, Huffman, framing, inspect/verify
+  weissman/     Weissman-score benchmark vs. gzip + zstd
+  cli/          `openpresser` command-line front-end
 testdata/    Sample corpora (dickens.txt, random.bin)
 ```
 
@@ -109,7 +109,7 @@ memory. It is a check against accidental damage, not tampering: see
 ## Library usage
 
 ```rust
-use engine::{compress, decompress, inspect, verify, CompressOptions};
+use openpresser::{compress, decompress, inspect, verify, CompressOptions};
 
 let opts = CompressOptions::default();
 let compressed = compress(b"hello openpresser", &opts).unwrap();
@@ -149,7 +149,7 @@ The first chain entry examined is the current position itself, so a depth of 0 o
 
 ```sh
 cargo test                       # unit, round-trip and documentation tests
-cargo bench -p engine            # criterion micro-benchmarks
+cargo bench -p openpresser       # criterion micro-benchmarks
 ```
 
 One test, `decompress_cli_compressed_file`, reads `dickens.txt` from a

@@ -1,14 +1,13 @@
-/// LZ77-style hash chain and token types for MOLZ.
-///
-/// Hash function: `v.wrapping_mul(0x9E3779B9) >> 16` → 64K table.
-/// Minimum match length = 4.  Maximum match length = 258.
-/// Maximum match distance = 32768.
+//! LZ77-style hash chain and token types for MOLZ.
+//!
+//! Hash function: `v.wrapping_mul(0x9E3779B9) >> 16` → 64K table.
+//! Minimum match length = 4.  Maximum match length = 258.
+//! Maximum match distance = 32768.
 
 pub const MIN_MATCH: usize = 4;
 pub const MAX_MATCH: usize = 258;
 pub const MAX_DIST: usize = 32768;
 const HASH_SIZE: usize = 65536;
-const _CHAIN_LEN: usize = 8192; // max chain depth per search (reference constant)
 
 /// A single LZ token (either a literal byte or a back-reference).
 #[derive(Debug, Clone, PartialEq)]
@@ -62,7 +61,7 @@ impl HashChain {
         let h = Self::hash4(data, pos);
         let mut best_len = MIN_MATCH - 1;
         let mut best_dist = 0u16;
-        let limit = if pos > MAX_DIST { pos - MAX_DIST } else { 0 };
+        let limit = pos.saturating_sub(MAX_DIST);
         let max_len = (data.len() - pos).min(MAX_MATCH);
 
         let mut cur = self.head[h];
@@ -100,23 +99,6 @@ impl HashChain {
         } else {
             None
         }
-    }
-
-    /// Find the longest match starting at `pos` going **backward** (pos > start).
-    /// The "backward" pass works by reversing the block and using forward matching,
-    /// but this function is the in-place version: it looks *ahead* in `data` to
-    /// find the best run that already appears at some earlier position relative
-    /// to `pos` within a reversed context.
-    ///
-    /// In practice for MOLZ's left pass we reverse the data first and call
-    /// `find_longest_match_forward`; this function is kept for symmetry / testing.
-    pub fn find_longest_match_backward(
-        &self,
-        data: &[u8],
-        pos: usize,
-    ) -> Option<(u16, u16)> {
-        // Reuse forward logic — works identically since we already reversed.
-        self.find_longest_match_forward(data, pos)
     }
 }
 

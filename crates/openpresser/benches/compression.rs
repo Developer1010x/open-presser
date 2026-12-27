@@ -1,5 +1,5 @@
 use criterion::{criterion_group, criterion_main, BenchmarkId, Criterion, Throughput};
-use engine::{compress, decompress, CompressOptions};
+use openpresser::{compress, decompress, CompressOptions};
 
 fn make_text_data(size: usize) -> Vec<u8> {
     let text = b"The quick brown fox jumps over the lazy dog. \

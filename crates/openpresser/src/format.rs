@@ -1,15 +1,15 @@
-/// PPMO file format constants and header I/O.
-///
-/// Layout:
-///   0    4   Magic b"PPMO"
-///   4    1   Version 0x01
-///   5    1   Flags  (bit0 = parallel)
-///   6    4   u32 LE block count
-///  10    8   u64 LE original size
-///  18    4   u32 LE block size
-///  22    4   u32 LE CRC32 of header bytes 0..22
-///  26   N×12 Block directory: (compressed_len u32, uncompressed_len u32, crc32 u32)
-///   —    —   Block data (concatenated)
+//! PPMO file format constants and header I/O.
+//!
+//! Layout:
+//!   0    4   Magic b"PPMO"
+//!   4    1   Version 0x01
+//!   5    1   Flags  (bit0 = parallel)
+//!   6    4   u32 LE block count
+//!  10    8   u64 LE original size
+//!  18    4   u32 LE block size
+//!  22    4   u32 LE CRC32 of header bytes 0..22
+//!  26   N×12 Block directory: (compressed_len u32, uncompressed_len u32, crc32 u32)
+//!   —    —   Block data (concatenated)
 
 use crate::EngineError;
 

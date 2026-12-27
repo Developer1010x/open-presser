@@ -1,16 +1,16 @@
-/// Weissman score computation.
-///
-/// Formula:
-///   W = α × (r / r_gzip) × (ln(s / s_gzip) + 1.0)
-///
-/// where:
-///   r = PPMO compression ratio (original_size / compressed_size)
-///   s = PPMO throughput in MB/s
-///   r_gzip, s_gzip = same metrics for gzip
-///   α = 1.0
+//! Weissman score computation.
+//!
+//! Formula:
+//!   W = α × (r / r_gzip) × (ln(s / s_gzip) + 1.0)
+//!
+//! where:
+//!   r = PPMO compression ratio (original_size / compressed_size)
+//!   s = PPMO throughput in MB/s
+//!   r_gzip, s_gzip = same metrics for gzip
+//!   α = 1.0
 
 use anyhow::{Context, Result};
-use engine::{compress, CompressOptions};
+use openpresser::{compress, CompressOptions};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use std::io::Write;
