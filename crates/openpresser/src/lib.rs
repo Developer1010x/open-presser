@@ -64,7 +64,8 @@ pub enum EngineError {
     #[error("bytes after the end of the data")]
     TrailingData,
 
-    /// The archive, or one block of it, is larger than the caller allows.
+    /// The archive, or one block of it, is larger than the caller allows,
+    /// or than this machine can hold in memory.
     #[error("larger than the limits allow")]
     LimitExceeded,
 

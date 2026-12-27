@@ -133,53 +133,60 @@ pub fn tokenise(data: &[u8], max_depth: usize) -> Vec<Token> {
 
 /// Decode a token stream back into bytes: exactly `expected_len` of them.
 ///
-/// A copy must start inside what this call has already produced, and be at
-/// least [`MIN_MATCH`] bytes long. The output never grows past
-/// `expected_len`, and ending short of it is an error too.
+/// A copy must start inside what this call has already produced, and be
+/// between [`MIN_MATCH`] and [`MAX_MATCH`] bytes long. The tokens must make
+/// `expected_len` bytes, no more and no fewer.
+///
+/// The tokens are checked in full before any memory is taken for their
+/// output. `expected_len` is a number the sender wrote; the tokens are what
+/// the sender really sent. Only a stream that is right from its first token
+/// to its last gets the room it asks for, and then fills it to the last
+/// byte. If that much memory cannot be had, the answer is
+/// [`EngineError::LimitExceeded`], not a stopped program.
 pub fn detokenise(tokens: &[Token], expected_len: usize) -> Result<Vec<u8>, EngineError> {
-    // What the tokens will make is added up before any memory is taken for
-    // it. `expected_len` is a number the sender wrote; the tokens are what
-    // the sender really sent. Only when the two agree is that much reserved,
-    // and then it is filled to the last byte.
-    let mut total: usize = 0;
+    // First pass: nothing is written. `made` is how many bytes there would
+    // be before each token, which is all a copy needs to be judged by.
+    let mut made: usize = 0;
     for tok in tokens {
         let makes = match tok {
             Token::Literal(_) => 1,
-            Token::Match { length, .. } => *length as usize,
-        };
-        total = total.saturating_add(makes);
-    }
-    if total != expected_len {
-        return Err(EngineError::LengthMismatch);
-    }
-    let mut out = Vec::with_capacity(expected_len);
-    for tok in tokens {
-        match tok {
-            Token::Literal(b) => {
-                if out.len() >= expected_len {
-                    return Err(EngineError::LengthMismatch);
-                }
-                out.push(*b);
-            }
             Token::Match { distance, length } => {
                 let dist = *distance as usize;
                 let len = *length as usize;
-                if dist == 0 || dist > out.len() || !(MIN_MATCH..=MAX_MATCH).contains(&len) {
+                if dist == 0 || dist > made || !(MIN_MATCH..=MAX_MATCH).contains(&len) {
                     return Err(EngineError::InvalidMatch);
                 }
-                if len > expected_len - out.len() {
-                    return Err(EngineError::LengthMismatch);
-                }
+                len
+            }
+        };
+        // A sum that does not fit a `usize` is not the expected length
+        // either, whatever that is.
+        made = made
+            .checked_add(makes)
+            .filter(|&made| made <= expected_len)
+            .ok_or(EngineError::LengthMismatch)?;
+    }
+    if made != expected_len {
+        return Err(EngineError::LengthMismatch);
+    }
+
+    let mut out = Vec::new();
+    out.try_reserve_exact(expected_len)
+        .map_err(|_| EngineError::LimitExceeded)?;
+
+    // Second pass: every token was found good above, so this cannot fail.
+    for tok in tokens {
+        match tok {
+            Token::Literal(b) => out.push(*b),
+            Token::Match { distance, length } => {
+                let dist = *distance as usize;
                 let start = out.len() - dist;
-                for i in 0..len {
+                for i in 0..*length as usize {
                     let b = out[start + i % dist];
                     out.push(b);
                 }
             }
         }
-    }
-    if out.len() != expected_len {
-        return Err(EngineError::LengthMismatch);
     }
     Ok(out)
 }

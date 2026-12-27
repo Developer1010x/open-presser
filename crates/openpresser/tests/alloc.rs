@@ -9,6 +9,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use openpresser::format::{write_header, BlockEntry, PpmoHeader};
+use openpresser::huffman::BitWriter;
 use openpresser::{decompress_with_limits, verify_with_limits, DecodeLimits, EngineError};
 
 struct Watching;
@@ -34,31 +35,8 @@ unsafe impl GlobalAlloc for Watching {
 #[global_allocator]
 static ALLOCATOR: Watching = Watching;
 
-/// One block that says it holds 4 GiB less one byte, with a pivot to match,
-/// and really holds about two million one-bit tokens in 256 KiB. With no
-/// limits set, as the command line tool runs.
-///
-/// The tokens that were sent do not add up to the length that was claimed,
-/// so the answer is an error, and it must come before memory is taken for
-/// the claim. The largest request allowed here is 64 MiB: the list of the
-/// two million tokens that really arrived needs about 25 MiB as it grows.
-#[test]
-fn a_block_that_claims_four_gigabytes_is_refused_without_taking_them() {
-    let claimed = u32::MAX;
-    let bits = vec![0u8; 256 * 1024];
-    let tokens = (bits.len() * 8) as u32;
-
-    let mut block = Vec::new();
-    block.extend_from_slice(&claimed.to_le_bytes()); // pivot
-    block.extend_from_slice(&tokens.to_le_bytes()); // left token count
-    block.extend_from_slice(&2u16.to_le_bytes()); // two codes of one bit:
-    block.extend_from_slice(&(b'a' as u16).to_le_bytes()); // `a` is 0,
-    block.push(1);
-    block.extend_from_slice(&515u16.to_le_bytes()); // the end code is 1
-    block.push(1);
-    block.extend_from_slice(&bits);
-    block.push(0x80); // the end code
-
+/// A one-block archive around `block`, which claims `claimed` bytes.
+fn archive_around(block: &[u8], claimed: u32) -> Vec<u8> {
     let header = PpmoHeader {
         flags: 0,
         block_count: 1,
@@ -71,17 +49,79 @@ fn a_block_that_claims_four_gigabytes_is_refused_without_taking_them() {
         crc32: 0,
     };
     let mut archive = write_header(&header, &[entry]);
-    archive.extend_from_slice(&block);
+    archive.extend_from_slice(block);
+    archive
+}
 
+/// The start of a block: pivot, left token count, and a table of two codes
+/// of one bit each, `symbol` (code 0) and the end code (code 1).
+fn block_start(pivot: u32, left_count: u32, symbol: u16) -> Vec<u8> {
+    let mut block = Vec::new();
+    block.extend_from_slice(&pivot.to_le_bytes());
+    block.extend_from_slice(&left_count.to_le_bytes());
+    block.extend_from_slice(&2u16.to_le_bytes());
+    block.extend_from_slice(&symbol.to_le_bytes());
+    block.push(1);
+    block.extend_from_slice(&515u16.to_le_bytes());
+    block.push(1);
+    block
+}
+
+/// The decoder is run on `archive` with the given limits, and the largest
+/// single request for memory it made is returned with its answer.
+fn largest_request(archive: &[u8], limits: &DecodeLimits) -> (Result<Vec<u8>, EngineError>, usize) {
     LARGEST.store(0, Ordering::Relaxed);
-    let unpacked = decompress_with_limits(&archive, &DecodeLimits::UNLIMITED);
-    let verified = verify_with_limits(&archive, &DecodeLimits::UNLIMITED);
+    let unpacked = decompress_with_limits(archive, limits);
+    let verified = verify_with_limits(archive, limits);
     let largest = LARGEST.load(Ordering::Relaxed);
+    assert_eq!(unpacked.is_ok(), verified.is_ok());
+    (unpacked, largest)
+}
 
-    assert!(matches!(unpacked, Err(EngineError::LengthMismatch)));
-    assert!(matches!(verified, Err(EngineError::LengthMismatch)));
+/// Two blocks whose tokens are not what the block claims to be. Each must
+/// be refused before memory is taken for the claim.
+#[test]
+fn a_block_is_refused_without_taking_the_memory_it_claims() {
+    // 1. A block that says it holds 4 GiB less one byte, and really holds
+    // about two million one-bit literals in 256 KiB. No limits set, as the
+    // command line tool runs. The tokens do not add up to the claim.
+    // Allowed: 64 MiB. The list of the tokens that really arrived needs
+    // about 25 MiB as it grows.
+    let claimed = u32::MAX;
+    let bits = vec![0u8; 256 * 1024];
+    let mut block = block_start(claimed, (bits.len() * 8) as u32, b'a' as u16);
+    block.extend_from_slice(&bits);
+    block.push(0x80); // the end code
+    let archive = archive_around(&block, claimed);
+
+    let (answer, largest) = largest_request(&archive, &DecodeLimits::UNLIMITED);
+    assert!(matches!(answer, Err(EngineError::LengthMismatch)));
     assert!(
         largest < 64 * 1024 * 1024,
+        "one request of {largest} bytes for an input of {} bytes",
+        archive.len()
+    );
+
+    // 2. A block whose tokens DO add up to its claim of 16 MiB, under the
+    // default limits: 65,025 copies of 258 bytes each. But the first copy
+    // has nothing before it to copy from, so not one byte can be made.
+    // Allowed: 4 MiB. The token list is under half of one.
+    let copies: u32 = 65_025;
+    let claimed = copies * 258;
+    let mut bits = BitWriter::new();
+    for _ in 0..copies {
+        bits.write_bits(0, 1); // the code of "copy 258 bytes"
+        bits.write_bits(1, 16); // from one byte back
+    }
+    bits.write_bits(1, 1); // the end code
+    let mut block = block_start(claimed, copies, 256 + 258);
+    block.extend_from_slice(&bits.finish());
+    let archive = archive_around(&block, claimed);
+
+    let (answer, largest) = largest_request(&archive, &DecodeLimits::default());
+    assert!(matches!(answer, Err(EngineError::InvalidMatch)));
+    assert!(
+        largest < 4 * 1024 * 1024,
         "one request of {largest} bytes for an input of {} bytes",
         archive.len()
     );

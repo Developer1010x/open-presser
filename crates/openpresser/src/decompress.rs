@@ -98,6 +98,10 @@ pub fn decompress_with_limits(input: &[u8], limits: &DecodeLimits) -> Result<Vec
             return Err(EngineError::ChecksumMismatch);
         }
 
+        // Room for this block, asked for in a way that can say no: an
+        // archive larger than this machine can hold is an error.
+        out.try_reserve(raw.len())
+            .map_err(|_| EngineError::LimitExceeded)?;
         out.extend_from_slice(&raw);
         data_offset = end;
     }
