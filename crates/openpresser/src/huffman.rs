@@ -159,10 +159,7 @@ fn package_merge(symbols: &[(u64, u16)], alphabet: usize, max_len: usize) -> Vec
     sorted.sort_by_key(|&(f, _)| f);
 
     // Start with leaves
-    let mut items: Vec<(u64, Vec<u16>)> = sorted
-        .iter()
-        .map(|&(f, s)| (f, vec![s]))
-        .collect();
+    let mut items: Vec<(u64, Vec<u16>)> = sorted.iter().map(|&(f, s)| (f, vec![s])).collect();
 
     for _ in 0..max_len - 1 {
         // Package pairs
@@ -176,10 +173,7 @@ fn package_merge(symbols: &[(u64, u16)], alphabet: usize, max_len: usize) -> Vec
             i += 2;
         }
         // Merge packages with original leaves (sorted merge)
-        let leaves: Vec<(u64, Vec<u16>)> = sorted
-            .iter()
-            .map(|&(f, s)| (f, vec![s]))
-            .collect();
+        let leaves: Vec<(u64, Vec<u16>)> = sorted.iter().map(|&(f, s)| (f, vec![s])).collect();
         items = merge_sorted(leaves, packages);
     }
 
@@ -197,10 +191,7 @@ fn package_merge(symbols: &[(u64, u16)], alphabet: usize, max_len: usize) -> Vec
     counts
 }
 
-fn merge_sorted(
-    a: Vec<(u64, Vec<u16>)>,
-    b: Vec<(u64, Vec<u16>)>,
-) -> Vec<(u64, Vec<u16>)> {
+fn merge_sorted(a: Vec<(u64, Vec<u16>)>, b: Vec<(u64, Vec<u16>)>) -> Vec<(u64, Vec<u16>)> {
     let mut out = Vec::with_capacity(a.len() + b.len());
     let mut ai = 0;
     let mut bi = 0;
@@ -236,7 +227,11 @@ impl Default for BitWriter {
 
 impl BitWriter {
     pub fn new() -> Self {
-        BitWriter { buf: Vec::new(), acc: 0, bits: 0 }
+        BitWriter {
+            buf: Vec::new(),
+            acc: 0,
+            bits: 0,
+        }
     }
 
     /// Write `len` bits from `code` (MSB-first, code stored in low bits).
@@ -267,14 +262,19 @@ impl BitWriter {
 
 pub struct BitReader<'a> {
     data: &'a [u8],
-    pos: usize,   // byte position
-    acc: u64,     // bit accumulator (MSB = next bit to read)
-    bits: u32,    // bits available in acc
+    pos: usize, // byte position
+    acc: u64,   // bit accumulator (MSB = next bit to read)
+    bits: u32,  // bits available in acc
 }
 
 impl<'a> BitReader<'a> {
     pub fn new(data: &'a [u8]) -> Self {
-        BitReader { data, pos: 0, acc: 0, bits: 0 }
+        BitReader {
+            data,
+            pos: 0,
+            acc: 0,
+            bits: 0,
+        }
     }
 
     fn refill(&mut self) {
@@ -308,7 +308,9 @@ impl<'a> BitReader<'a> {
     pub fn read_bits(&mut self, n: u8) -> Result<u32, EngineError> {
         self.refill();
         if self.bits < n as u32 {
-            return Err(EngineError::DecompressError("unexpected end of bitstream".into()));
+            return Err(EngineError::DecompressError(
+                "unexpected end of bitstream".into(),
+            ));
         }
         self.bits -= n as u32;
         let val = (self.acc >> self.bits) as u32;
@@ -475,9 +477,15 @@ mod tests {
         let tokens = vec![
             Token::Literal(b'a'),
             Token::Literal(b'b'),
-            Token::Match { distance: 2, length: 5 },
+            Token::Match {
+                distance: 2,
+                length: 5,
+            },
             Token::Literal(b'c'),
-            Token::Match { distance: 1, length: 10 },
+            Token::Match {
+                distance: 1,
+                length: 10,
+            },
         ];
         let (table, bits) = encode_tokens(&tokens);
         let decoded = decode_tokens(&table, &bits, tokens.len()).unwrap();

@@ -28,9 +28,9 @@ pub fn compress_block(block: &[u8], opts: &CompressOptions) -> Vec<u8> {
     let table_bytes = serialise_table(&table);
 
     let mut out = Vec::with_capacity(8 + table_bytes.len() + bitstream.len());
-    out.extend_from_slice(&(pivot as u32).to_le_bytes());       // 4 bytes
-    out.extend_from_slice(&left_count.to_le_bytes());           // 4 bytes
-    out.extend_from_slice(&table_bytes);                        // 2 + count*3 bytes
+    out.extend_from_slice(&(pivot as u32).to_le_bytes()); // 4 bytes
+    out.extend_from_slice(&left_count.to_le_bytes()); // 4 bytes
+    out.extend_from_slice(&table_bytes); // 2 + count*3 bytes
     out.extend_from_slice(&bitstream);
     out
 }
@@ -63,7 +63,12 @@ pub fn decompress_block(
     let left_tokens = combined[..left_count].to_vec();
     let right_tokens = combined[left_count..].to_vec();
 
-    Ok(decode_bidirectional(pivot, &left_tokens, &right_tokens, uncompressed_len))
+    Ok(decode_bidirectional(
+        pivot,
+        &left_tokens,
+        &right_tokens,
+        uncompressed_len,
+    ))
 }
 
 /// Split `data` into blocks of at most `block_size` bytes.

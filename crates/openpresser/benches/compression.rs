@@ -16,7 +16,9 @@ fn make_text_data(size: usize) -> Vec<u8> {
 fn make_random_data(size: usize) -> Vec<u8> {
     (0..size as u64)
         .map(|i| {
-            let x = i.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let x = i
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             (x >> 56) as u8
         })
         .collect()
@@ -72,13 +74,9 @@ fn bench_decompress(c: &mut Criterion) {
         let data = make_text_data(size);
         let compressed = compress(&data, &opts).unwrap();
         group.throughput(Throughput::Bytes(size as u64));
-        group.bench_with_input(
-            BenchmarkId::from_parameter(size),
-            &compressed,
-            |b, c| {
-                b.iter(|| decompress(c).unwrap());
-            },
-        );
+        group.bench_with_input(BenchmarkId::from_parameter(size), &compressed, |b, c| {
+            b.iter(|| decompress(c).unwrap());
+        });
     }
     group.finish();
 }

@@ -58,9 +58,11 @@ mod integration_tests {
         let compressed = compress(data, &opts).expect("compress failed");
         let recovered = decompress(&compressed).expect("decompress failed");
         assert_eq!(
-            recovered, data,
+            recovered,
+            data,
             "round-trip failed for {} bytes (parallel={})",
-            data.len(), parallel
+            data.len(),
+            parallel
         );
     }
 
@@ -111,8 +113,16 @@ mod integration_tests {
             .map(|i| (i.wrapping_mul(6364136223846793005) >> 56) as u8)
             .collect();
 
-        let seq_opts = CompressOptions { parallel: false, block_size: 65536, max_depth: 32 };
-        let par_opts = CompressOptions { parallel: true,  block_size: 65536, max_depth: 32 };
+        let seq_opts = CompressOptions {
+            parallel: false,
+            block_size: 65536,
+            max_depth: 32,
+        };
+        let par_opts = CompressOptions {
+            parallel: true,
+            block_size: 65536,
+            max_depth: 32,
+        };
 
         let seq_compressed = compress(&data, &seq_opts).unwrap();
         let par_compressed = compress(&data, &par_opts).unwrap();
@@ -127,7 +137,11 @@ mod integration_tests {
     #[test]
     fn multi_block() {
         let data = vec![0xABu8; 200_000];
-        let opts = CompressOptions { parallel: false, block_size: 65536, max_depth: 32 };
+        let opts = CompressOptions {
+            parallel: false,
+            block_size: 65536,
+            max_depth: 32,
+        };
         let compressed = compress(&data, &opts).unwrap();
         let recovered = decompress(&compressed).unwrap();
         assert_eq!(recovered, data);
@@ -160,10 +174,8 @@ mod integration_tests {
         let compressed = compress(&data, &opts).expect("compress failed");
 
         // A file of this test run's own, in the system's temporary folder.
-        let path = std::env::temp_dir().join(format!(
-            "openpresser-roundtrip-{}.ppmo",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("openpresser-roundtrip-{}.ppmo", std::process::id()));
         std::fs::write(&path, &compressed).expect("write failed");
         let read_back = std::fs::read(&path);
         let _ = std::fs::remove_file(&path);
@@ -178,8 +190,12 @@ mod integration_tests {
     #[test]
     fn dickens_with_default_options() {
         let original = dickens();
-        let compressed = compress(&original, &CompressOptions::default()).expect("compression failed");
-        assert!(compressed.len() < original.len(), "English text must shrink");
+        let compressed =
+            compress(&original, &CompressOptions::default()).expect("compression failed");
+        assert!(
+            compressed.len() < original.len(),
+            "English text must shrink"
+        );
         let recovered = decompress(&compressed).expect("decompress failed");
         assert_eq!(recovered.len(), original.len(), "length mismatch");
         assert_eq!(recovered, original, "data mismatch");

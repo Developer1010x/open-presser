@@ -15,8 +15,8 @@
 //!  The left_token_count is stored in the block header so decompression
 //!  can cleanly split the combined token stream without fragile byte counting.
 
-use crate::lz::{tokenise, Token};
 use crate::lz::{detokenise, HashChain, MIN_MATCH};
+use crate::lz::{tokenise, Token};
 
 const STRIDE: usize = 64;
 const WINDOW: usize = 512;
@@ -75,10 +75,7 @@ fn score_window(window: &[u8]) -> u64 {
 ///
 /// `left_tokens`  covers `block[..pivot]` (forward LZ).
 /// `right_tokens` covers `block[pivot..]` (forward LZ).
-pub fn encode_bidirectional(
-    block: &[u8],
-    max_depth: usize,
-) -> (usize, Vec<Token>, Vec<Token>) {
+pub fn encode_bidirectional(block: &[u8], max_depth: usize) -> (usize, Vec<Token>, Vec<Token>) {
     let pivot = find_pivot(block);
     let left_tokens = tokenise(&block[..pivot], max_depth);
     let right_tokens = tokenise(&block[pivot..], max_depth);

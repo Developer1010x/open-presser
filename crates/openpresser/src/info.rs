@@ -129,7 +129,11 @@ mod tests {
     use crate::{compress, CompressOptions};
 
     fn opts() -> CompressOptions {
-        CompressOptions { parallel: false, block_size: 65536, max_depth: 32 }
+        CompressOptions {
+            parallel: false,
+            block_size: 65536,
+            max_depth: 32,
+        }
     }
 
     #[test]
