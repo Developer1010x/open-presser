@@ -85,8 +85,6 @@ openpresser bench      input.txt [--iters 3]   # average of N timed runs
 openpresser score      input.txt               # same, with one timed run
 ```
 
-`decompress` also prints per-block diagnostic lines to standard error.
-
 The benchmark times compression only. PPMO runs with its default options
 (parallel), gzip at the `flate2` default level and zstd at level 3. The score is
 `W = (r / r_gzip) × (ln(s / s_gzip) + 1)`, where `r` is the compression ratio and
@@ -148,14 +146,15 @@ The first chain entry examined is the current position itself, so a depth of 0 o
 ## Testing & benchmarks
 
 ```sh
-cargo test                       # unit, round-trip and documentation tests
-cargo bench -p openpresser       # criterion micro-benchmarks
+cargo test --all                                   # unit, round-trip and documentation tests
+cargo test -p openpresser --no-default-features    # the library without its threads
+cargo bench -p openpresser                         # criterion micro-benchmarks
 ```
 
-One test, `decompress_cli_compressed_file`, reads `dickens.txt` from a
-hard-coded absolute path and fails where that path does not exist. Two other
-tests that use the file look for it relative to the crate directory and pass
-without doing anything when run by `cargo test`.
+The tests read `testdata/dickens.txt` from the repository and fail when it
+is missing. CI (`.github/workflows/ci.yml`) runs formatting, clippy, the
+tests on Linux, macOS and Windows, a build on Rust 1.88, and a check that the
+library crate does not print.
 
 ## Documentation
 
