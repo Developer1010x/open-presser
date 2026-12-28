@@ -36,7 +36,7 @@ Paths are relative to `crates/`.
 | N2 | Accidental corruption and truncation are detected | `verify_detects_corruption` and `verify_detects_truncation` in `info.rs`; every cut and every changed byte of a small archive in `tests/hostile.rs` gives an error or the right bytes |
 | N3 | Blocks can be compressed in parallel with the same restored output | `parallel_equals_sequential` in `tests/roundtrip.rs` |
 | N4 | Compression speed and ratio can be measured | `openpresser bench`; `cargo bench -p openpresser`. No target values are set |
-| N5 | Safe handling of untrusted archives | Checked by hand-made hostile inputs in `tests/hostile.rs` and by `DecodeLimits` in `tests/limits.rs`. Not fuzzed yet, so not claimed as met (see the README's Limitations) |
+| N5 | Safe handling of untrusted archives | Hand-made hostile inputs in `tests/hostile.rs`, `DecodeLimits` in `tests/limits.rs`, memory measured in `tests/alloc.rs`, property tests in `tests/properties.rs`, and five fuzz targets run for an hour each with no finding (`docs/FUZZING.md`). 64-bit Linux only |
 
 ## Environment
 
