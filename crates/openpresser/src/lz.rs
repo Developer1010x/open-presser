@@ -1,14 +1,13 @@
-/// LZ77-style hash chain and token types for MOLZ.
-///
-/// Hash function: `v.wrapping_mul(0x9E3779B9) >> 16` → 64K table.
-/// Minimum match length = 4.  Maximum match length = 258.
-/// Maximum match distance = 32768.
+//! LZ77-style hash chain and token types for MOLZ.
+//!
+//! Hash function: `v.wrapping_mul(0x9E3779B9) >> 16` → 64K table.
+//! Minimum match length = 4.  Maximum match length = 258.
+//! Maximum match distance = 32768.
 
 pub const MIN_MATCH: usize = 4;
 pub const MAX_MATCH: usize = 258;
 pub const MAX_DIST: usize = 32768;
 const HASH_SIZE: usize = 65536;
-const _CHAIN_LEN: usize = 8192; // max chain depth per search (reference constant)
 
 /// A single LZ token (either a literal byte or a back-reference).
 #[derive(Debug, Clone, PartialEq)]
@@ -19,8 +18,8 @@ pub enum Token {
 
 /// Hash chain over a slice of bytes.
 pub struct HashChain {
-    head: Vec<u32>,   // head[hash] = most recent position
-    next: Vec<u32>,   // next[pos]  = previous position with same hash (0 = none)
+    head: Vec<u32>, // head[hash] = most recent position
+    next: Vec<u32>, // next[pos]  = previous position with same hash (0 = none)
     max_depth: usize,
 }
 
@@ -51,18 +50,14 @@ impl HashChain {
 
     /// Find the longest match starting at `pos` going **forward** (pos < end).
     /// Returns `(distance, length)` if a match ≥ MIN_MATCH is found.
-    pub fn find_longest_match_forward(
-        &self,
-        data: &[u8],
-        pos: usize,
-    ) -> Option<(u16, u16)> {
+    pub fn find_longest_match_forward(&self, data: &[u8], pos: usize) -> Option<(u16, u16)> {
         if pos + MIN_MATCH > data.len() {
             return None;
         }
         let h = Self::hash4(data, pos);
         let mut best_len = MIN_MATCH - 1;
         let mut best_dist = 0u16;
-        let limit = if pos > MAX_DIST { pos - MAX_DIST } else { 0 };
+        let limit = pos.saturating_sub(MAX_DIST);
         let max_len = (data.len() - pos).min(MAX_MATCH);
 
         let mut cur = self.head[h];
@@ -101,23 +96,6 @@ impl HashChain {
             None
         }
     }
-
-    /// Find the longest match starting at `pos` going **backward** (pos > start).
-    /// The "backward" pass works by reversing the block and using forward matching,
-    /// but this function is the in-place version: it looks *ahead* in `data` to
-    /// find the best run that already appears at some earlier position relative
-    /// to `pos` within a reversed context.
-    ///
-    /// In practice for MOLZ's left pass we reverse the data first and call
-    /// `find_longest_match_forward`; this function is kept for symmetry / testing.
-    pub fn find_longest_match_backward(
-        &self,
-        data: &[u8],
-        pos: usize,
-    ) -> Option<(u16, u16)> {
-        // Reuse forward logic — works identically since we already reversed.
-        self.find_longest_match_forward(data, pos)
-    }
 }
 
 /// Tokenise `data` using the hash chain.  Returns a Vec of `Token`.
@@ -131,7 +109,10 @@ pub fn tokenise(data: &[u8], max_depth: usize) -> Vec<Token> {
         chain.insert(data, pos);
 
         if let Some((dist, len)) = chain.find_longest_match_forward(data, pos) {
-            tokens.push(Token::Match { distance: dist, length: len });
+            tokens.push(Token::Match {
+                distance: dist,
+                length: len,
+            });
             // Insert the skipped positions into the chain for future matches
             for i in 1..len as usize {
                 if pos + i < data.len() {
@@ -162,7 +143,11 @@ pub fn detokenise(tokens: &[Token], capacity_hint: usize) -> Vec<u8> {
                     let safe_dist = dist.max(1).min(out.len().max(1));
                     let start = out.len().saturating_sub(safe_dist);
                     for i in 0..len {
-                        let b = if out.is_empty() { 0 } else { out[start + i % safe_dist] };
+                        let b = if out.is_empty() {
+                            0
+                        } else {
+                            out[start + i % safe_dist]
+                        };
                         out.push(b);
                     }
                 } else {

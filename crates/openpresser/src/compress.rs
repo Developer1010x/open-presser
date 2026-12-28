@@ -1,4 +1,4 @@
-/// Top-level compress() entry point.
+//! Top-level compress() entry point.
 
 use crate::{
     block::{compress_blocks, split_into_blocks},
@@ -13,7 +13,8 @@ pub struct CompressOptions {
     pub block_size: usize,
     /// Hash chain search depth (default 32).
     pub max_depth: usize,
-    /// Whether to use rayon parallel block compression (default true).
+    /// Whether to compress blocks on several threads (default true). Needs
+    /// the `parallel` feature; without it this is ignored.
     pub parallel: bool,
 }
 

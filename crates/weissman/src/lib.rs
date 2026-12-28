@@ -1,18 +1,18 @@
-/// Weissman score computation.
-///
-/// Formula:
-///   W = α × (r / r_gzip) × (ln(s / s_gzip) + 1.0)
-///
-/// where:
-///   r = PPMO compression ratio (original_size / compressed_size)
-///   s = PPMO throughput in MB/s
-///   r_gzip, s_gzip = same metrics for gzip
-///   α = 1.0
+//! Weissman score computation.
+//!
+//! Formula:
+//!   W = α × (r / r_gzip) × (ln(s / s_gzip) + 1.0)
+//!
+//! where:
+//!   r = PPMO compression ratio (original_size / compressed_size)
+//!   s = PPMO throughput in MB/s
+//!   r_gzip, s_gzip = same metrics for gzip
+//!   α = 1.0
 
 use anyhow::{Context, Result};
-use engine::{compress, CompressOptions};
 use flate2::write::GzEncoder;
 use flate2::Compression;
+use openpresser::{compress, CompressOptions};
 use std::io::Write;
 use std::time::{Duration, Instant};
 
@@ -53,7 +53,12 @@ pub fn compute_score(data: &[u8], iters: usize) -> Result<WeissmanScore> {
 
     let score = weissman(ppmo.ratio, ppmo.speed_mbs, gzip.ratio, gzip.speed_mbs);
 
-    Ok(WeissmanScore { ppmo, gzip, zstd, score })
+    Ok(WeissmanScore {
+        ppmo,
+        gzip,
+        zstd,
+        score,
+    })
 }
 
 fn weissman(r: f64, s: f64, r_gzip: f64, s_gzip: f64) -> f64 {
@@ -160,7 +165,10 @@ pub fn display_score(ws: &WeissmanScore) {
     println!("│{:^54}│", "  WEISSMAN SCORE  ");
     println!("├{}┤", line);
 
-    let header = format!("{:<10} {:>10} {:>10} {:>12}", "Engine", "Ratio", "Speed", "Compressed");
+    let header = format!(
+        "{:<10} {:>10} {:>10} {:>12}",
+        "Engine", "Ratio", "Speed", "Compressed"
+    );
     println!("│  {:<52}│", header);
     println!("├{}┤", line);
 

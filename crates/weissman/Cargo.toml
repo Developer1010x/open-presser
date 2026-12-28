@@ -1,10 +1,15 @@
 [package]
-name    = "weissman"
-version = "0.1.0"
-edition = "2021"
+name         = "weissman"
+description  = "Compares PPMO with gzip and zstd on one input"
+version.workspace      = true
+edition.workspace      = true
+rust-version.workspace = true
+license.workspace      = true
+repository.workspace   = true
+publish      = false
 
 [dependencies]
-engine  = { path = "../engine" }
-anyhow  = { workspace = true }
-flate2  = { workspace = true }
-zstd    = { workspace = true }
+openpresser = { path = "../openpresser" }
+anyhow      = { workspace = true }
+flate2      = { workspace = true }
+zstd        = { workspace = true }

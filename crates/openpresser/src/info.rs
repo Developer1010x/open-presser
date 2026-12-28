@@ -1,20 +1,20 @@
-/// Inspection and integrity verification for PPMO archives.
-///
-/// These helpers let callers examine a compressed buffer's metadata and check
-/// its integrity **without** keeping the fully decompressed output around — the
-/// header, the block directory and every per-block CRC32 are validated in a
-/// single streaming pass.
-///
-/// ```
-/// use engine::{compress, inspect, verify, CompressOptions};
-///
-/// let compressed = compress(b"hello openpresser", &CompressOptions::default()).unwrap();
-///
-/// let meta = inspect(&compressed).unwrap();
-/// assert_eq!(meta.original_size, 17);
-///
-/// assert!(verify(&compressed).is_ok());
-/// ```
+//! Inspection and integrity verification for PPMO archives.
+//!
+//! These helpers let callers examine a compressed buffer's metadata and check
+//! its integrity **without** keeping the fully decompressed output around — the
+//! header, the block directory and every per-block CRC32 are validated in a
+//! single streaming pass.
+//!
+//! ```
+//! use openpresser::{compress, inspect, verify, CompressOptions};
+//!
+//! let compressed = compress(b"hello openpresser", &CompressOptions::default()).unwrap();
+//!
+//! let meta = inspect(&compressed).unwrap();
+//! assert_eq!(meta.original_size, 17);
+//!
+//! assert!(verify(&compressed).is_ok());
+//! ```
 
 use crate::{
     block::decompress_block,
@@ -129,7 +129,11 @@ mod tests {
     use crate::{compress, CompressOptions};
 
     fn opts() -> CompressOptions {
-        CompressOptions { parallel: false, block_size: 65536, max_depth: 32 }
+        CompressOptions {
+            parallel: false,
+            block_size: 65536,
+            max_depth: 32,
+        }
     }
 
     #[test]

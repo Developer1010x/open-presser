@@ -1,22 +1,22 @@
-/// Middle-Out LZ (MOLZ) — pivot finding and bidirectional encoding.
-///
-/// Algorithm:
-///  1. `find_pivot`: stride 64 bytes, window 512 bytes around each candidate.
-///     Score = total forward-match lengths for positions in window.
-///     Pick the candidate with the highest score; fallback to `B/2`.
-///
-///  2. `encode_bidirectional`:
-///     - Right pass: tokenise block[pivot..] forward → right_tokens.
-///     - Left  pass: tokenise block[..pivot] forward → left_tokens.
-///       (The "middle-out" concept: pivot is the densest region; both sides
-///       encoded separately so they benefit from the high-density starting
-///       context at the block level.)
-///
-///  The left_token_count is stored in the block header so decompression
-///  can cleanly split the combined token stream without fragile byte counting.
+//! Middle-Out LZ (MOLZ) — pivot finding and bidirectional encoding.
+//!
+//! Algorithm:
+//!  1. `find_pivot`: stride 64 bytes, window 512 bytes around each candidate.
+//!     Score = total forward-match lengths for positions in window.
+//!     Pick the candidate with the highest score; fallback to `B/2`.
+//!
+//!  2. `encode_bidirectional`:
+//!     - Right pass: tokenise block[pivot..] forward → right_tokens.
+//!     - Left  pass: tokenise block[..pivot] forward → left_tokens.
+//!       (The "middle-out" concept: pivot is the densest region; both sides
+//!       encoded separately so they benefit from the high-density starting
+//!       context at the block level.)
+//!
+//!  The left_token_count is stored in the block header so decompression
+//!  can cleanly split the combined token stream without fragile byte counting.
 
-use crate::lz::{tokenise, Token};
 use crate::lz::{detokenise, HashChain, MIN_MATCH};
+use crate::lz::{tokenise, Token};
 
 const STRIDE: usize = 64;
 const WINDOW: usize = 512;
@@ -34,11 +34,7 @@ pub fn find_pivot(block: &[u8]) -> usize {
 
     let mut candidate = 0usize;
     while candidate < b {
-        let win_start = if candidate > WINDOW / 2 {
-            candidate - WINDOW / 2
-        } else {
-            0
-        };
+        let win_start = candidate.saturating_sub(WINDOW / 2);
         let win_end = (candidate + WINDOW / 2).min(b);
         let window = &block[win_start..win_end];
 
@@ -79,10 +75,7 @@ fn score_window(window: &[u8]) -> u64 {
 ///
 /// `left_tokens`  covers `block[..pivot]` (forward LZ).
 /// `right_tokens` covers `block[pivot..]` (forward LZ).
-pub fn encode_bidirectional(
-    block: &[u8],
-    max_depth: usize,
-) -> (usize, Vec<Token>, Vec<Token>) {
+pub fn encode_bidirectional(block: &[u8], max_depth: usize) -> (usize, Vec<Token>, Vec<Token>) {
     let pivot = find_pivot(block);
     let left_tokens = tokenise(&block[..pivot], max_depth);
     let right_tokens = tokenise(&block[pivot..], max_depth);

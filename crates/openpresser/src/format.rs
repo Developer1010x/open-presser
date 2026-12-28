@@ -1,15 +1,15 @@
-/// PPMO file format constants and header I/O.
-///
-/// Layout:
-///   0    4   Magic b"PPMO"
-///   4    1   Version 0x01
-///   5    1   Flags  (bit0 = parallel)
-///   6    4   u32 LE block count
-///  10    8   u64 LE original size
-///  18    4   u32 LE block size
-///  22    4   u32 LE CRC32 of header bytes 0..22
-///  26   N×12 Block directory: (compressed_len u32, uncompressed_len u32, crc32 u32)
-///   —    —   Block data (concatenated)
+//! PPMO file format constants and header I/O.
+//!
+//! Layout:
+//!   0    4   Magic b"PPMO"
+//!   4    1   Version 0x01
+//!   5    1   Flags  (bit0 = parallel)
+//!   6    4   u32 LE block count
+//!  10    8   u64 LE original size
+//!  18    4   u32 LE block size
+//!  22    4   u32 LE CRC32 of header bytes 0..22
+//!  26   N×12 Block directory: (compressed_len u32, uncompressed_len u32, crc32 u32)
+//!   —    —   Block data (concatenated)
 
 use crate::EngineError;
 
@@ -68,12 +68,12 @@ pub fn write_header(hdr: &PpmoHeader, directory: &[BlockEntry]) -> Vec<u8> {
     let mut buf = Vec::with_capacity(HEADER_BASE_LEN + directory.len() * 12);
 
     // bytes 0..22 (before CRC field)
-    buf.extend_from_slice(MAGIC);          // 0
-    buf.push(VERSION);                     // 4
-    buf.push(hdr.flags);                   // 5
-    buf.extend_from_slice(&hdr.block_count.to_le_bytes());  // 6
+    buf.extend_from_slice(MAGIC); // 0
+    buf.push(VERSION); // 4
+    buf.push(hdr.flags); // 5
+    buf.extend_from_slice(&hdr.block_count.to_le_bytes()); // 6
     buf.extend_from_slice(&hdr.original_size.to_le_bytes()); // 10
-    buf.extend_from_slice(&hdr.block_size.to_le_bytes());    // 18
+    buf.extend_from_slice(&hdr.block_size.to_le_bytes()); // 18
 
     // CRC32 over bytes 0..22
     let header_crc = crc32(&buf[..22]);
@@ -123,15 +123,16 @@ pub fn read_header(data: &[u8]) -> Result<(PpmoHeader, Vec<BlockEntry>, usize), 
     let dir_offset = HEADER_BASE_LEN;
     let dir_end = dir_offset + block_count as usize * 12;
     if data.len() < dir_end {
-        return Err(EngineError::InvalidHeader("truncated block directory".into()));
+        return Err(EngineError::InvalidHeader(
+            "truncated block directory".into(),
+        ));
     }
 
     let mut directory = Vec::with_capacity(block_count as usize);
     for i in 0..block_count as usize {
         let base = dir_offset + i * 12;
         let compressed_len = u32::from_le_bytes(data[base..base + 4].try_into().unwrap());
-        let uncompressed_len =
-            u32::from_le_bytes(data[base + 4..base + 8].try_into().unwrap());
+        let uncompressed_len = u32::from_le_bytes(data[base + 4..base + 8].try_into().unwrap());
         let block_crc = u32::from_le_bytes(data[base + 8..base + 12].try_into().unwrap());
         directory.push(BlockEntry {
             compressed_len,
@@ -165,9 +166,21 @@ mod tests {
             block_size: 65536,
         };
         let dir = vec![
-            BlockEntry { compressed_len: 1234, uncompressed_len: 65536, crc32: 0xDEAD_BEEF },
-            BlockEntry { compressed_len: 999,  uncompressed_len: 65536, crc32: 0xCAFE_BABE },
-            BlockEntry { compressed_len: 50,   uncompressed_len: 1024,  crc32: 0x1234_5678 },
+            BlockEntry {
+                compressed_len: 1234,
+                uncompressed_len: 65536,
+                crc32: 0xDEAD_BEEF,
+            },
+            BlockEntry {
+                compressed_len: 999,
+                uncompressed_len: 65536,
+                crc32: 0xCAFE_BABE,
+            },
+            BlockEntry {
+                compressed_len: 50,
+                uncompressed_len: 1024,
+                crc32: 0x1234_5678,
+            },
         ];
 
         let bytes = write_header(&hdr, &dir);
@@ -195,20 +208,36 @@ mod tests {
     #[test]
     fn header_bad_magic() {
         let mut bytes = write_header(
-            &PpmoHeader { flags: 0, block_count: 0, original_size: 0, block_size: 65536 },
+            &PpmoHeader {
+                flags: 0,
+                block_count: 0,
+                original_size: 0,
+                block_size: 65536,
+            },
             &[],
         );
         bytes[0] = b'X';
-        assert!(matches!(read_header(&bytes), Err(EngineError::InvalidHeader(_))));
+        assert!(matches!(
+            read_header(&bytes),
+            Err(EngineError::InvalidHeader(_))
+        ));
     }
 
     #[test]
     fn header_bad_crc() {
         let mut bytes = write_header(
-            &PpmoHeader { flags: 0, block_count: 0, original_size: 0, block_size: 65536 },
+            &PpmoHeader {
+                flags: 0,
+                block_count: 0,
+                original_size: 0,
+                block_size: 65536,
+            },
             &[],
         );
         bytes[22] ^= 0xFF; // corrupt CRC
-        assert!(matches!(read_header(&bytes), Err(EngineError::ChecksumMismatch)));
+        assert!(matches!(
+            read_header(&bytes),
+            Err(EngineError::ChecksumMismatch)
+        ));
     }
 }

@@ -20,14 +20,14 @@ decodes the tokens, rebuilds both parts, joins them and checks the CRC32.
 
 | Module | Responsibility |
 |--------|----------------|
-| `engine::compress` | Options and the top-level `compress` |
-| `engine::decompress` | Top-level `decompress` and size and CRC checks |
-| `engine::block` | Block splitting, block payload, parallel compression |
-| `engine::middle_out` | Pivot selection and the two-part encoding |
-| `engine::lz` | Hash chain, tokenising and detokenising |
-| `engine::huffman` | Length-limited canonical Huffman codes and bit I/O |
-| `engine::format` | Header, block directory and CRC32 |
-| `engine::info` | `inspect` and `verify` |
+| `openpresser::compress` | Options and the top-level `compress` |
+| `openpresser::decompress` | Top-level `decompress` and size and CRC checks |
+| `openpresser::block` | Block splitting, block payload, parallel compression |
+| `openpresser::middle_out` | Pivot selection and the two-part encoding |
+| `openpresser::lz` | Hash chain, tokenising and detokenising |
+| `openpresser::huffman` | Length-limited canonical Huffman codes and bit I/O |
+| `openpresser::format` | Header, block directory and CRC32 |
+| `openpresser::info` | `inspect` and `verify` |
 | `weissman` | Benchmarks and score |
 | `cli` | The `openpresser` commands |
 

@@ -1,17 +1,17 @@
-/// openpresser — OpenPresser compression CLI
-///
-/// Commands:
-///   openpresser compress   <input> <output> [--block-kb 64] [--depth 32] [--no-parallel]
-///   openpresser decompress <input> <output>
-///   openpresser bench      <input> [--iters 3]
-///   openpresser score      <input>
-///   openpresser info       <input>
-///   openpresser verify     <input>
+//! openpresser — OpenPresser compression CLI
+//!
+//! Commands:
+//!   openpresser compress   <input> <output> [--block-kb 64] [--depth 32] [--no-parallel]
+//!   openpresser decompress <input> <output>
+//!   openpresser bench      <input> [--iters 3]
+//!   openpresser score      <input>
+//!   openpresser info       <input>
+//!   openpresser verify     <input>
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use engine::{compress, decompress, inspect, verify, ArchiveInfo, CompressOptions};
 use indicatif::{ProgressBar, ProgressStyle};
+use openpresser::{compress, decompress, inspect, verify, ArchiveInfo, CompressOptions};
 use std::path::PathBuf;
 use std::time::Instant;
 use weissman::{compute_score, display_score};
@@ -19,7 +19,11 @@ use weissman::{compute_score, display_score};
 // ── CLI definition ────────────────────────────────────────────────────────
 
 #[derive(Parser)]
-#[command(name = "openpresser", about = "OpenPresser PPMO compression engine", version)]
+#[command(
+    name = "openpresser",
+    about = "OpenPresser PPMO compression engine",
+    version
+)]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
@@ -85,9 +89,13 @@ enum Commands {
 fn main() -> Result<()> {
     let cli = Cli::parse();
     match cli.command {
-        Commands::Compress { input, output, block_kb, depth, no_parallel } => {
-            cmd_compress(&input, &output, block_kb, depth, !no_parallel)
-        }
+        Commands::Compress {
+            input,
+            output,
+            block_kb,
+            depth,
+            no_parallel,
+        } => cmd_compress(&input, &output, block_kb, depth, !no_parallel),
         Commands::Decompress { input, output } => cmd_decompress(&input, &output),
         Commands::Bench { input, iters } => cmd_bench(&input, iters),
         Commands::Score { input } => cmd_score(&input),
@@ -105,8 +113,7 @@ fn cmd_compress(
     depth: usize,
     parallel: bool,
 ) -> Result<()> {
-    let data = std::fs::read(input)
-        .with_context(|| format!("reading {}", input.display()))?;
+    let data = std::fs::read(input).with_context(|| format!("reading {}", input.display()))?;
 
     let pb = progress_bar(data.len() as u64, "Compressing");
 
@@ -117,14 +124,13 @@ fn cmd_compress(
     };
 
     let start = Instant::now();
-    let compressed = compress(&data, &opts)
-        .map_err(|e| anyhow::anyhow!("compression failed: {}", e))?;
+    let compressed =
+        compress(&data, &opts).map_err(|e| anyhow::anyhow!("compression failed: {}", e))?;
     let elapsed = start.elapsed();
 
     pb.finish_and_clear();
 
-    std::fs::write(output, &compressed)
-        .with_context(|| format!("writing {}", output.display()))?;
+    std::fs::write(output, &compressed).with_context(|| format!("writing {}", output.display()))?;
 
     let ratio = data.len() as f64 / compressed.len() as f64;
     let speed = (data.len() as f64 / 1_048_576.0) / elapsed.as_secs_f64();
@@ -144,20 +150,17 @@ fn cmd_compress(
 // ── Decompress ───────────────────────────────────────────────────────────
 
 fn cmd_decompress(input: &PathBuf, output: &PathBuf) -> Result<()> {
-    let data = std::fs::read(input)
-        .with_context(|| format!("reading {}", input.display()))?;
+    let data = std::fs::read(input).with_context(|| format!("reading {}", input.display()))?;
 
     let pb = progress_bar(data.len() as u64, "Decompressing");
 
     let start = Instant::now();
-    let original = decompress(&data)
-        .map_err(|e| anyhow::anyhow!("decompression failed: {}", e))?;
+    let original = decompress(&data).map_err(|e| anyhow::anyhow!("decompression failed: {}", e))?;
     let elapsed = start.elapsed();
 
     pb.finish_and_clear();
 
-    std::fs::write(output, &original)
-        .with_context(|| format!("writing {}", output.display()))?;
+    std::fs::write(output, &original).with_context(|| format!("writing {}", output.display()))?;
 
     println!(
         "Decompressed {} → {} bytes  in {:.2?}",
@@ -172,10 +175,14 @@ fn cmd_decompress(input: &PathBuf, output: &PathBuf) -> Result<()> {
 // ── Bench ────────────────────────────────────────────────────────────────
 
 fn cmd_bench(input: &PathBuf, iters: usize) -> Result<()> {
-    let data = std::fs::read(input)
-        .with_context(|| format!("reading {}", input.display()))?;
+    let data = std::fs::read(input).with_context(|| format!("reading {}", input.display()))?;
 
-    println!("Benchmarking {} ({} bytes, {} iterations)…", input.display(), data.len(), iters);
+    println!(
+        "Benchmarking {} ({} bytes, {} iterations)…",
+        input.display(),
+        data.len(),
+        iters
+    );
 
     let ws = compute_score(&data, iters).context("benchmarking")?;
     display_score(&ws);
@@ -186,8 +193,7 @@ fn cmd_bench(input: &PathBuf, iters: usize) -> Result<()> {
 // ── Score ────────────────────────────────────────────────────────────────
 
 fn cmd_score(input: &PathBuf) -> Result<()> {
-    let data = std::fs::read(input)
-        .with_context(|| format!("reading {}", input.display()))?;
+    let data = std::fs::read(input).with_context(|| format!("reading {}", input.display()))?;
 
     println!("Scoring {} ({} bytes)…", input.display(), data.len());
 
@@ -200,11 +206,9 @@ fn cmd_score(input: &PathBuf) -> Result<()> {
 // ── Info ─────────────────────────────────────────────────────────────────
 
 fn cmd_info(input: &PathBuf) -> Result<()> {
-    let data = std::fs::read(input)
-        .with_context(|| format!("reading {}", input.display()))?;
+    let data = std::fs::read(input).with_context(|| format!("reading {}", input.display()))?;
 
-    let info = inspect(&data)
-        .map_err(|e| anyhow::anyhow!("not a valid PPMO archive: {}", e))?;
+    let info = inspect(&data).map_err(|e| anyhow::anyhow!("not a valid PPMO archive: {}", e))?;
 
     print_info(&input.display().to_string(), &info);
     Ok(())
@@ -213,13 +217,15 @@ fn cmd_info(input: &PathBuf) -> Result<()> {
 // ── Verify ───────────────────────────────────────────────────────────────
 
 fn cmd_verify(input: &PathBuf) -> Result<()> {
-    let data = std::fs::read(input)
-        .with_context(|| format!("reading {}", input.display()))?;
+    let data = std::fs::read(input).with_context(|| format!("reading {}", input.display()))?;
 
     match verify(&data) {
         Ok(info) => {
             print_info(&input.display().to_string(), &info);
-            println!("OK: archive is intact ({} block(s) verified)", info.block_count);
+            println!(
+                "OK: archive is intact ({} block(s) verified)",
+                info.block_count
+            );
             Ok(())
         }
         Err(e) => Err(anyhow::anyhow!("integrity check failed: {}", e)),
@@ -229,7 +235,10 @@ fn cmd_verify(input: &PathBuf) -> Result<()> {
 fn print_info(path: &str, info: &ArchiveInfo) {
     println!("PPMO archive: {path}");
     println!("  format version : {}", info.version);
-    println!("  parallel       : {}", if info.parallel { "yes" } else { "no" });
+    println!(
+        "  parallel       : {}",
+        if info.parallel { "yes" } else { "no" }
+    );
     println!("  blocks         : {}", info.block_count);
     println!("  block size     : {} bytes", info.block_size);
     println!("  original size  : {} bytes", info.original_size);
