@@ -1,4 +1,8 @@
-//! Top-level compress() entry point.
+//! Top-level [`compress`] entry point.
+//!
+//! Validates [`CompressOptions`], splits the input into blocks, delegates to
+//! [`block::compress_block`](crate::block::compress_block) and writes the
+//! archive header and payloads.
 
 use crate::{
     block::{compress_blocks, split_into_blocks},
@@ -11,7 +15,9 @@ use crate::{
 pub struct CompressOptions {
     /// Block size in bytes (default 65536).
     pub block_size: usize,
-    /// Hash chain search depth (default 32).
+    /// Hash chain search depth (default 32). A depth of 0 or 1 finds no
+    /// matches because the first chain entry examined is the current
+    /// position itself.
     pub max_depth: usize,
     /// Whether to compress blocks on several threads (default true). Needs
     /// the `parallel` feature; without it this is ignored.

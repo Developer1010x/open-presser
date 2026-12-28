@@ -21,8 +21,7 @@ fn refused<T>(result: Result<T, openpresser::EngineError>) {
 fn archive_of(data: &[u8]) -> Vec<u8> {
     let opts = CompressOptions {
         parallel: false,
-        block_size: 65536,
-        max_depth: 32,
+        ..Default::default()
     };
     compress(data, &opts).unwrap()
 }

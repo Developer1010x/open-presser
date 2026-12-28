@@ -28,41 +28,28 @@ fn make_zero_data(size: usize) -> Vec<u8> {
     vec![0u8; size]
 }
 
+type Generator = fn(usize) -> Vec<u8>;
+
 fn bench_compress(c: &mut Criterion) {
     let sizes = [4 * 1024, 64 * 1024, 256 * 1024];
+    let kinds: [(&str, Generator); 3] = [
+        ("text", make_text_data),
+        ("random", make_random_data),
+        ("zeros", make_zero_data),
+    ];
+    let opts = CompressOptions::default();
 
-    let mut group = c.benchmark_group("compress/text");
-    for &size in &sizes {
-        let data = make_text_data(size);
-        group.throughput(Throughput::Bytes(size as u64));
-        group.bench_with_input(BenchmarkId::from_parameter(size), &data, |b, d| {
-            let opts = CompressOptions::default();
-            b.iter(|| compress(d, &opts).unwrap());
-        });
+    for (kind, gen) in kinds {
+        let mut group = c.benchmark_group(format!("compress/{kind}"));
+        for &size in &sizes {
+            let data = gen(size);
+            group.throughput(Throughput::Bytes(size as u64));
+            group.bench_with_input(BenchmarkId::from_parameter(size), &data, |b, d| {
+                b.iter(|| compress(d, &opts).unwrap());
+            });
+        }
+        group.finish();
     }
-    group.finish();
-
-    let mut group = c.benchmark_group("compress/random");
-    for &size in &sizes {
-        let data = make_random_data(size);
-        group.throughput(Throughput::Bytes(size as u64));
-        group.bench_with_input(BenchmarkId::from_parameter(size), &data, |b, d| {
-            let opts = CompressOptions::default();
-            b.iter(|| compress(d, &opts).unwrap());
-        });
-    }
-    group.finish();
-
-    let mut group = c.benchmark_group("compress/zeros");
-    for &size in &sizes {
-        let data = make_zero_data(size);
-        group.throughput(Throughput::Bytes(size as u64));
-        group.bench_with_input(BenchmarkId::from_parameter(size), &data, |b, d| {
-            let opts = CompressOptions::default();
-            b.iter(|| compress(d, &opts).unwrap());
-        });
-    }
-    group.finish();
 }
 
 fn bench_decompress(c: &mut Criterion) {

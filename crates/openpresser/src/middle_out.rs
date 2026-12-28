@@ -1,22 +1,19 @@
-//! Middle-Out LZ (MOLZ) — pivot finding and bidirectional encoding.
+//! PPMO's "middle-out" split: pick a pivot inside a block and tokenise the
+//! two parts independently.
 //!
-//! Algorithm:
-//!  1. `find_pivot`: stride 64 bytes, window 512 bytes around each candidate.
-//!     Score = total forward-match lengths for positions in window.
-//!     Pick the candidate with the highest score; fallback to `B/2`.
+//! 1. [`find_pivot`] scans the block at a stride of 64 bytes and scores each
+//!    candidate by how much LZ matching a window of up to 512 bytes around it
+//!    yields. The highest-scoring candidate wins; the midpoint is the
+//!    fallback for blocks too small to score.
 //!
-//!  2. `encode_bidirectional`:
-//!     - Right pass: tokenise block[pivot..] forward → right_tokens.
-//!     - Left  pass: tokenise block[..pivot] forward → left_tokens.
-//!       (The "middle-out" concept: pivot is the densest region; both sides
-//!       encoded separately so they benefit from the high-density starting
-//!       context at the block level.)
+//! 2. [`encode_bidirectional`] tokenises `block[..pivot]` and `block[pivot..]`
+//!    separately, each from its own start with an empty hash chain. The two
+//!    parts share no LZ history — a copy in one cannot reach into the other.
 //!
-//!  The left_token_count is stored in the block header so decompression
-//!  can cleanly split the combined token stream without fragile byte counting.
+//! The left token count is written into the block header so the decoder can
+//! split the combined token stream without byte counting.
 
-use crate::lz::{detokenise, HashChain, MIN_MATCH};
-use crate::lz::{tokenise, Token};
+use crate::lz::{detokenise, tokenise, HashChain, Token, MIN_MATCH};
 use crate::EngineError;
 
 const STRIDE: usize = 64;
@@ -49,10 +46,10 @@ pub fn find_pivot(block: &[u8]) -> usize {
         candidate += STRIDE;
     }
 
-    // Clamp pivot so both passes have at least a few bytes
-    let lo = MIN_MATCH.min(b);
-    let hi = b.saturating_sub(MIN_MATCH).max(lo);
-    best_pivot.clamp(lo, hi)
+    // Clamp pivot so both passes have at least `MIN_MATCH` bytes to work with.
+    // The early return above guarantees `b > MIN_MATCH * 2`, so `MIN_MATCH <
+    // b - MIN_MATCH`.
+    best_pivot.clamp(MIN_MATCH, b - MIN_MATCH)
 }
 
 fn score_window(window: &[u8]) -> u64 {

@@ -9,7 +9,7 @@ fn options(block_size: usize) -> CompressOptions {
     CompressOptions {
         parallel: false,
         block_size,
-        max_depth: 32,
+        ..Default::default()
     }
 }
 

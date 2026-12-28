@@ -81,30 +81,60 @@ pub fn decompress(input: &[u8]) -> Result<Vec<u8>, EngineError> {
 }
 
 /// [`decompress`] with limits of the caller's choosing.
+///
+/// ```
+/// use openpresser::{compress, decompress_with_limits, DecodeLimits, EngineError};
+///
+/// let archive = compress(b"hello", &Default::default()).unwrap();
+///
+/// // A caller that refuses anything over 1 KiB.
+/// let tight = DecodeLimits { max_block_bytes: 1024, max_total_bytes: 1024 };
+/// let got = decompress_with_limits(&archive, &tight).unwrap();
+/// assert_eq!(got, b"hello");
+///
+/// // The same archive given tighter limits is refused rather than decoded.
+/// let strict = DecodeLimits { max_block_bytes: 1, max_total_bytes: 1 };
+/// assert!(matches!(
+///     decompress_with_limits(&archive, &strict),
+///     Err(EngineError::LimitExceeded),
+/// ));
+/// ```
 pub fn decompress_with_limits(input: &[u8], limits: &DecodeLimits) -> Result<Vec<u8>, EngineError> {
-    let (header, directory, mut data_offset) = read_header(input)?;
-    limits.check(&header, &directory)?;
-
     // Grown block by block as bytes are decoded. Taking `original_size` at
     // once would be taking the input's word for it.
     let mut out = Vec::new();
+    for_each_block(input, limits, |raw| {
+        // Room for this block, asked for in a way that can say no: an
+        // archive larger than this machine can hold is an error.
+        out.try_reserve(raw.len())
+            .map_err(|_| EngineError::LimitExceeded)?;
+        out.extend_from_slice(raw);
+        Ok(())
+    })?;
+    Ok(out)
+}
+
+/// Walk the blocks of `input` after the header, decode each one, check its
+/// CRC32, and call `on_block` with the decoded bytes. The bytes are dropped
+/// as soon as `on_block` returns, so peak memory is one block plus whatever
+/// the callback keeps.
+pub(crate) fn for_each_block(
+    input: &[u8],
+    limits: &DecodeLimits,
+    mut on_block: impl FnMut(&[u8]) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
+    let (header, directory, mut data_offset) = read_header(input)?;
+    limits.check(&header, &directory)?;
 
     for entry in &directory {
         // `read_header` has checked that the blocks fill the input exactly.
         let end = data_offset + entry.compressed_len as usize;
         let raw = decompress_block(&input[data_offset..end], entry.uncompressed_len as usize)?;
-
         if crc32(&raw) != entry.crc32 {
             return Err(EngineError::ChecksumMismatch);
         }
-
-        // Room for this block, asked for in a way that can say no: an
-        // archive larger than this machine can hold is an error.
-        out.try_reserve(raw.len())
-            .map_err(|_| EngineError::LimitExceeded)?;
-        out.extend_from_slice(&raw);
+        on_block(&raw)?;
         data_offset = end;
     }
-
-    Ok(out)
+    Ok(())
 }
