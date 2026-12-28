@@ -82,3 +82,42 @@ jobs:
             echo "::error::the library crate must not print"
             exit 1
           fi
+
+  # A short fuzz run of every target: one minute each, started from the
+  # seeds in the repository. It finds the easy breakage of a change at once;
+  # the long runs are in fuzz.yml. Needs a nightly compiler for the
+  # sanitizer, which no other job here uses.
+  fuzz:
+    name: Fuzz 60 s (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [decompress, decompress_block, deserialise_table, roundtrip, structured]
+    defaults:
+      run:
+        working-directory: crates/openpresser
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/openpresser/fuzz
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - name: Fuzz
+        run: >
+          cargo fuzz run ${{ matrix.target }}
+          fuzz/corpus/${{ matrix.target }} fuzz/seeds/${{ matrix.target }}
+          --
+          -max_total_time=60 -rss_limit_mb=1024 -timeout=10 -max_len=65536
+          -print_final_stats=1
+      # The input that failed, so it can be fixed and kept as a test.
+      - name: Keep the failing input
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-finding-${{ matrix.target }}
+          path: crates/openpresser/fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: ignore

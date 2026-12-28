@@ -1,0 +1,60 @@
+name: Fuzz (long)
+
+# Every night, and by hand. Each target runs for ten minutes by default,
+# started from the seeds in the repository. A finding fails the run and is
+# kept as a file to download.
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: Seconds for each target
+        default: "600"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fuzz:
+    name: Fuzz (${{ matrix.target }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [decompress, decompress_block, deserialise_table, roundtrip, structured]
+    defaults:
+      run:
+        working-directory: crates/openpresser
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/openpresser/fuzz
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --version 0.13.2 --locked
+      - name: Fuzz
+        # The number goes through the environment, not into the command
+        # line: it is typed by whoever starts the run.
+        env:
+          SECONDS_EACH: ${{ inputs.seconds || '600' }}
+        run: |
+          case "$SECONDS_EACH" in
+            ''|*[!0-9]*) echo "::error::seconds must be a number"; exit 1 ;;
+          esac
+          cargo fuzz run "${{ matrix.target }}" \
+            "fuzz/corpus/${{ matrix.target }}" "fuzz/seeds/${{ matrix.target }}" \
+            -- -max_total_time="$SECONDS_EACH" -rss_limit_mb=1024 -timeout=10 \
+            -max_len=65536 -print_final_stats=1
+      - name: Keep the failing input
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fuzz-finding-${{ matrix.target }}
+          path: crates/openpresser/fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: ignore
