@@ -13,8 +13,8 @@ name = "openpresser"
 path = "src/main.rs"
 
 [dependencies]
-openpresser = { path = "../openpresser" }
-weissman    = { path = "../weissman" }
+openpresser = { workspace = true }
+weissman    = { workspace = true }
 clap        = { workspace = true }
 indicatif   = { workspace = true }
 anyhow      = { workspace = true }

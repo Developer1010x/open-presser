@@ -9,7 +9,7 @@ repository.workspace   = true
 publish      = false
 
 [dependencies]
-openpresser = { path = "../openpresser" }
+openpresser = { workspace = true }
 anyhow      = { workspace = true }
 flate2      = { workspace = true }
 zstd        = { workspace = true }

@@ -23,7 +23,7 @@ decodes the tokens, rebuilds both parts, joins them and checks the CRC32.
 | `openpresser::compress` | Options and the top-level `compress` |
 | `openpresser::decompress` | Top-level `decompress` and size and CRC checks |
 | `openpresser::block` | Block splitting, block payload, parallel compression |
-| `openpresser::middle_out` | Pivot selection and the two-part encoding |
+| `openpresser::middle_out` (crate-private) | Pivot selection and the two-part encoding |
 | `openpresser::lz` | Hash chain, tokenising and detokenising |
 | `openpresser::huffman` | Length-limited canonical Huffman codes and bit I/O |
 | `openpresser::format` | Header, block directory and CRC32 |

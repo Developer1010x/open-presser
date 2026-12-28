@@ -16,6 +16,16 @@ use crate::{
 };
 
 /// Compress a single raw block into the PPMO per-block wire format.
+///
+/// ```
+/// use openpresser::block::{compress_block, decompress_block};
+/// use openpresser::CompressOptions;
+///
+/// let plain = b"abracadabra abracadabra";
+/// let coded = compress_block(plain, &CompressOptions::default());
+/// let back = decompress_block(&coded, plain.len()).unwrap();
+/// assert_eq!(back, plain);
+/// ```
 pub fn compress_block(block: &[u8], opts: &CompressOptions) -> Vec<u8> {
     let (pivot, left_tokens, right_tokens) = encode_bidirectional(block, opts.max_depth);
     let left_count = left_tokens.len() as u32;

@@ -32,9 +32,9 @@ Paths are relative to `crates/`.
 
 | ID | Requirement | How it is checked |
 |----|-------------|-------------------|
-| N1 | Lossless round trip | Round-trip tests in `openpresser/src/lib.rs`, `lz.rs`, `middle_out.rs` and `huffman.rs` (`cargo test`) |
+| N1 | Lossless round trip | Round-trip tests in `openpresser/tests/roundtrip.rs` and in `lz.rs`, `middle_out.rs` and `huffman.rs` (`cargo test`) |
 | N2 | Accidental corruption and truncation are detected | `verify_detects_corruption` and `verify_detects_truncation` in `info.rs`; every cut and every changed byte of a small archive in `tests/hostile.rs` gives an error or the right bytes |
-| N3 | Blocks can be compressed in parallel with the same restored output | `parallel_equals_sequential` in `lib.rs` |
+| N3 | Blocks can be compressed in parallel with the same restored output | `parallel_equals_sequential` in `tests/roundtrip.rs` |
 | N4 | Compression speed and ratio can be measured | `openpresser bench`; `cargo bench -p openpresser`. No target values are set |
 | N5 | Safe handling of untrusted archives | Checked by hand-made hostile inputs in `tests/hostile.rs` and by `DecodeLimits` in `tests/limits.rs`. Not fuzzed yet, so not claimed as met (see the README's Limitations) |
 

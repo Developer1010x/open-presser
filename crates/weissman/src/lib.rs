@@ -61,6 +61,15 @@ pub struct WeissmanScore {
 /// Each engine is timed `iters` times (at least once); the average
 /// time-per-run becomes its throughput. Compression only — decompression is
 /// not measured.
+///
+/// ```
+/// use weissman::compute_score;
+///
+/// let input = b"The quick brown fox jumps over the lazy dog. ".repeat(500);
+/// let result = compute_score(&input, 1).unwrap();
+/// assert!(result.ppmo.ratio > 1.0, "English text must shrink");
+/// assert!(result.score.is_finite());
+/// ```
 pub fn compute_score(data: &[u8], iters: usize) -> Result<WeissmanScore> {
     let ppmo = bench("PPMO", data, iters, |d| {
         compress(d, &CompressOptions::default()).map_err(|e| anyhow::anyhow!("{}", e))

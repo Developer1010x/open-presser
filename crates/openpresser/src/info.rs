@@ -17,9 +17,8 @@
 //! ```
 
 use crate::{
-    block::decompress_block,
-    decompress::DecodeLimits,
-    format::{crc32, read_header},
+    decompress::{for_each_block, DecodeLimits},
+    format::read_header,
     EngineError,
 };
 
@@ -98,21 +97,10 @@ pub fn verify(input: &[u8]) -> Result<ArchiveInfo, EngineError> {
 
 /// [`verify`] with limits of the caller's choosing.
 pub fn verify_with_limits(input: &[u8], limits: &DecodeLimits) -> Result<ArchiveInfo, EngineError> {
-    let (header, directory, mut data_offset) = read_header(input)?;
-    limits.check(&header, &directory)?;
-
-    for entry in &directory {
-        // `read_header` has checked that the blocks fill the input exactly,
-        // and that their lengths add up to the size in the header.
-        let end = data_offset + entry.compressed_len as usize;
-        let raw = decompress_block(&input[data_offset..end], entry.uncompressed_len as usize)?;
-        if crc32(&raw) != entry.crc32 {
-            return Err(EngineError::ChecksumMismatch);
-        }
-        data_offset = end;
-        // `raw` is dropped here, keeping peak memory to a single block.
-    }
-
+    // The block iteration and per-block CRC check live in
+    // `decompress::for_each_block`. `verify` keeps nothing from each block,
+    // so peak memory stays bounded by a single decoded block.
+    for_each_block(input, limits, |_raw| Ok(()))?;
     inspect(input)
 }
 
