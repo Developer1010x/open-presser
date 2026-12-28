@@ -52,6 +52,7 @@ cargo install cargo-fuzz --version 0.13.2 --locked
 From `crates/openpresser`:
 
 ```sh
+mkdir -p fuzz/corpus/structured
 cargo +nightly fuzz run structured fuzz/corpus/structured fuzz/seeds/structured -- \
   -max_total_time=3600 -rss_limit_mb=1024 -timeout=10 -max_len=65536 -print_final_stats=1
 ```
@@ -65,7 +66,8 @@ cargo +nightly fuzz run structured fuzz/corpus/structured fuzz/seeds/structured 
   default block size of 64 KiB a shorter limit never makes a full block or a
   second one.
 - `fuzz/corpus/<target>` is where the fuzzer keeps the inputs it finds
-  interesting. It is not in git.
+  interesting. It is not in git, and the fuzzer stops with an error if the
+  folder is not there, hence the `mkdir`.
 
 `-max_total_time` counts time on the clock. If the machine sleeps during a
 run, the run is shorter than it says, and libFuzzer reports the time asleep as

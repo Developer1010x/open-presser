@@ -112,6 +112,10 @@ jobs:
           workspaces: crates/openpresser/fuzz
       - name: Install cargo-fuzz
         run: cargo install cargo-fuzz --version 0.13.2 --locked
+      # The folder the fuzzer keeps its inputs in is not in git, and the
+      # fuzzer stops if it is not there.
+      - name: Make the corpus folder
+        run: mkdir -p fuzz/corpus/${{ matrix.target }}
       - name: Fuzz
         run: >
           cargo fuzz run ${{ matrix.target }}
