@@ -11,7 +11,14 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressStyle};
-use openpresser::{compress, decompress, inspect, verify, ArchiveInfo, CompressOptions};
+use openpresser::{
+    compress, decompress_with_limits, inspect, verify_with_limits, ArchiveInfo, CompressOptions,
+    DecodeLimits,
+};
+
+/// The files this tool opens are the user's own, of any size the user chose
+/// to make. The library's default limits are for input from somebody else.
+const LIMITS: DecodeLimits = DecodeLimits::UNLIMITED;
 use std::path::PathBuf;
 use std::time::Instant;
 use weissman::{compute_score, display_score};
@@ -118,7 +125,8 @@ fn cmd_compress(
     let pb = progress_bar(data.len() as u64, "Compressing");
 
     let opts = CompressOptions {
-        block_size: block_kb * 1024,
+        // A size that does not fit is given as it is; `compress` refuses it.
+        block_size: block_kb.saturating_mul(1024),
         max_depth: depth,
         parallel,
     };
@@ -155,7 +163,8 @@ fn cmd_decompress(input: &PathBuf, output: &PathBuf) -> Result<()> {
     let pb = progress_bar(data.len() as u64, "Decompressing");
 
     let start = Instant::now();
-    let original = decompress(&data).map_err(|e| anyhow::anyhow!("decompression failed: {}", e))?;
+    let original = decompress_with_limits(&data, &LIMITS)
+        .map_err(|e| anyhow::anyhow!("decompression failed: {}", e))?;
     let elapsed = start.elapsed();
 
     pb.finish_and_clear();
@@ -219,7 +228,7 @@ fn cmd_info(input: &PathBuf) -> Result<()> {
 fn cmd_verify(input: &PathBuf) -> Result<()> {
     let data = std::fs::read(input).with_context(|| format!("reading {}", input.display()))?;
 
-    match verify(&data) {
+    match verify_with_limits(&data, &LIMITS) {
         Ok(info) => {
             print_info(&input.display().to_string(), &info);
             println!(

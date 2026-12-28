@@ -17,6 +17,7 @@
 
 use crate::lz::{detokenise, HashChain, MIN_MATCH};
 use crate::lz::{tokenise, Token};
+use crate::EngineError;
 
 const STRIDE: usize = 64;
 const WINDOW: usize = 512;
@@ -83,18 +84,27 @@ pub fn encode_bidirectional(block: &[u8], max_depth: usize) -> (usize, Vec<Token
 }
 
 /// Decode back into the original block.
+///
+/// The left tokens must make exactly `pivot` bytes and the right tokens the
+/// rest. Each part is decoded on its own: a copy in the right part cannot
+/// reach into the left part.
 pub fn decode_bidirectional(
     pivot: usize,
     left_tokens: &[Token],
     right_tokens: &[Token],
     original_len: usize,
-) -> Vec<u8> {
-    let left = detokenise(left_tokens, pivot);
-    let right = detokenise(right_tokens, original_len - pivot);
-    let mut out = Vec::with_capacity(original_len);
-    out.extend_from_slice(&left);
+) -> Result<Vec<u8>, EngineError> {
+    let Some(right_len) = original_len.checked_sub(pivot) else {
+        return Err(EngineError::LengthMismatch);
+    };
+    let mut out = detokenise(left_tokens, pivot)?;
+    let right = detokenise(right_tokens, right_len)?;
+    // The left part was given room for itself alone. Room for the right
+    // part is asked for in the way that can say no, as in `detokenise`.
+    out.try_reserve_exact(right.len())
+        .map_err(|_| EngineError::LimitExceeded)?;
     out.extend_from_slice(&right);
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -118,7 +128,7 @@ mod tests {
     fn round_trip_small() {
         let block = b"hello world hello world!!".to_vec();
         let (pivot, left, right) = encode_bidirectional(&block, 32);
-        let recovered = decode_bidirectional(pivot, &left, &right, block.len());
+        let recovered = decode_bidirectional(pivot, &left, &right, block.len()).unwrap();
         assert_eq!(recovered, block);
     }
 
@@ -131,7 +141,7 @@ mod tests {
         }
         block.truncate(131072);
         let (pivot, left, right) = encode_bidirectional(&block, 32);
-        let recovered = decode_bidirectional(pivot, &left, &right, block.len());
+        let recovered = decode_bidirectional(pivot, &left, &right, block.len()).unwrap();
         assert_eq!(recovered, block);
     }
 
@@ -139,7 +149,7 @@ mod tests {
     fn round_trip_zeros() {
         let block = vec![0u8; 65536];
         let (pivot, left, right) = encode_bidirectional(&block, 32);
-        let recovered = decode_bidirectional(pivot, &left, &right, block.len());
+        let recovered = decode_bidirectional(pivot, &left, &right, block.len()).unwrap();
         assert_eq!(recovered, block);
     }
 
@@ -154,7 +164,7 @@ mod tests {
             block.push(h.finish() as u8);
         }
         let (pivot, left, right) = encode_bidirectional(&block, 32);
-        let recovered = decode_bidirectional(pivot, &left, &right, block.len());
+        let recovered = decode_bidirectional(pivot, &left, &right, block.len()).unwrap();
         assert_eq!(recovered, block);
     }
 }

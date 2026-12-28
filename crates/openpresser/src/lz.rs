@@ -4,6 +4,8 @@
 //! Minimum match length = 4.  Maximum match length = 258.
 //! Maximum match distance = 32768.
 
+use crate::EngineError;
+
 pub const MIN_MATCH: usize = 4;
 pub const MAX_MATCH: usize = 258;
 pub const MAX_DIST: usize = 32768;
@@ -129,38 +131,64 @@ pub fn tokenise(data: &[u8], max_depth: usize) -> Vec<Token> {
     tokens
 }
 
-/// Decode a token stream back into bytes.
-pub fn detokenise(tokens: &[Token], capacity_hint: usize) -> Vec<u8> {
-    let mut out = Vec::with_capacity(capacity_hint);
+/// Decode a token stream back into bytes: exactly `expected_len` of them.
+///
+/// A copy must start inside what this call has already produced, and be
+/// between [`MIN_MATCH`] and [`MAX_MATCH`] bytes long. The tokens must make
+/// `expected_len` bytes, no more and no fewer.
+///
+/// The tokens are checked in full before any memory is taken for their
+/// output. `expected_len` is a number the sender wrote; the tokens are what
+/// the sender really sent. Only a stream that is right from its first token
+/// to its last gets the room it asks for, and then fills it to the last
+/// byte. If that much memory cannot be had, the answer is
+/// [`EngineError::LimitExceeded`], not a stopped program.
+pub fn detokenise(tokens: &[Token], expected_len: usize) -> Result<Vec<u8>, EngineError> {
+    // First pass: nothing is written. `made` is how many bytes there would
+    // be before each token, which is all a copy needs to be judged by.
+    let mut made: usize = 0;
+    for tok in tokens {
+        let makes = match tok {
+            Token::Literal(_) => 1,
+            Token::Match { distance, length } => {
+                let dist = *distance as usize;
+                let len = *length as usize;
+                if dist == 0 || dist > made || !(MIN_MATCH..=MAX_MATCH).contains(&len) {
+                    return Err(EngineError::InvalidMatch);
+                }
+                len
+            }
+        };
+        // A sum that does not fit a `usize` is not the expected length
+        // either, whatever that is.
+        made = made
+            .checked_add(makes)
+            .filter(|&made| made <= expected_len)
+            .ok_or(EngineError::LengthMismatch)?;
+    }
+    if made != expected_len {
+        return Err(EngineError::LengthMismatch);
+    }
+
+    let mut out = Vec::new();
+    out.try_reserve_exact(expected_len)
+        .map_err(|_| EngineError::LimitExceeded)?;
+
+    // Second pass: every token was found good above, so this cannot fail.
     for tok in tokens {
         match tok {
             Token::Literal(b) => out.push(*b),
             Token::Match { distance, length } => {
                 let dist = *distance as usize;
-                let len = *length as usize;
-                if dist == 0 || dist > out.len() {
-                    // Degenerate: copy from start of buffer (shouldn't normally happen)
-                    let safe_dist = dist.max(1).min(out.len().max(1));
-                    let start = out.len().saturating_sub(safe_dist);
-                    for i in 0..len {
-                        let b = if out.is_empty() {
-                            0
-                        } else {
-                            out[start + i % safe_dist]
-                        };
-                        out.push(b);
-                    }
-                } else {
-                    let start = out.len() - dist;
-                    for i in 0..len {
-                        let b = out[start + i % dist];
-                        out.push(b);
-                    }
+                let start = out.len() - dist;
+                for i in 0..*length as usize {
+                    let b = out[start + i % dist];
+                    out.push(b);
                 }
             }
         }
     }
-    out
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -174,7 +202,7 @@ mod tests {
         // Must have at least one Match token
         assert!(tokens.iter().any(|t| matches!(t, Token::Match { .. })));
         // Round-trip
-        let out = detokenise(&tokens, data.len());
+        let out = detokenise(&tokens, data.len()).unwrap();
         assert_eq!(out, data);
     }
 
@@ -194,7 +222,7 @@ mod tests {
     fn round_trip_all_literals() {
         let data: Vec<u8> = (0..=255u8).collect();
         let tokens = tokenise(&data, 32);
-        let out = detokenise(&tokens, data.len());
+        let out = detokenise(&tokens, data.len()).unwrap();
         assert_eq!(out, data);
     }
 
@@ -202,7 +230,7 @@ mod tests {
     fn round_trip_long_run() {
         let data = vec![0x42u8; 1024];
         let tokens = tokenise(&data, 32);
-        let out = detokenise(&tokens, data.len());
+        let out = detokenise(&tokens, data.len()).unwrap();
         assert_eq!(out, data);
     }
 }

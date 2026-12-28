@@ -89,56 +89,92 @@ pub fn write_header(hdr: &PpmoHeader, directory: &[BlockEntry]) -> Vec<u8> {
     buf
 }
 
-/// Parse the file header from `data`, return `(PpmoHeader, Vec<BlockEntry>, data_offset)`.
+/// Parse and check the file header and the block directory of `data`.
+/// Returns `(PpmoHeader, Vec<BlockEntry>, data_offset)`.
+///
+/// What comes back is consistent with itself and with the length of `data`:
+///
+/// - the block size is not zero;
+/// - every block but the last is exactly one block size long, and the last
+///   is between one byte and one block size;
+/// - the block lengths add up to the original size;
+/// - the directory and the blocks fill `data` exactly, with nothing after.
+///
+/// Nothing is allocated on the word of the input alone: the directory is
+/// read only after `data` is known to be long enough to hold it.
 pub fn read_header(data: &[u8]) -> Result<(PpmoHeader, Vec<BlockEntry>, usize), EngineError> {
-    if data.len() < HEADER_BASE_LEN {
-        return Err(EngineError::InvalidHeader("file too short".into()));
+    let Some(base) = data.get(..HEADER_BASE_LEN) else {
+        return Err(EngineError::Truncated);
+    };
+    if &base[0..4] != MAGIC {
+        return Err(EngineError::BadMagic);
+    }
+    if base[4] != VERSION {
+        return Err(EngineError::UnsupportedVersion);
     }
 
-    // Magic
-    if &data[0..4] != MAGIC {
-        return Err(EngineError::InvalidHeader("bad magic".into()));
-    }
+    let flags = base[5];
+    let block_count = le_u32(&base[6..10]);
+    let original_size = u64::from_le_bytes([
+        base[10], base[11], base[12], base[13], base[14], base[15], base[16], base[17],
+    ]);
+    let block_size = le_u32(&base[18..22]);
 
-    // Version
-    if data[4] != VERSION {
-        return Err(EngineError::InvalidHeader(format!(
-            "unsupported version 0x{:02X}",
-            data[4]
-        )));
-    }
-
-    let flags = data[5];
-    let block_count = u32::from_le_bytes(data[6..10].try_into().unwrap());
-    let original_size = u64::from_le_bytes(data[10..18].try_into().unwrap());
-    let block_size = u32::from_le_bytes(data[18..22].try_into().unwrap());
-
-    // Verify header CRC
-    let stored_crc = u32::from_le_bytes(data[22..26].try_into().unwrap());
-    let computed_crc = crc32(&data[0..22]);
-    if stored_crc != computed_crc {
+    if le_u32(&base[22..26]) != crc32(&base[0..22]) {
         return Err(EngineError::ChecksumMismatch);
     }
-
-    let dir_offset = HEADER_BASE_LEN;
-    let dir_end = dir_offset + block_count as usize * 12;
-    if data.len() < dir_end {
-        return Err(EngineError::InvalidHeader(
-            "truncated block directory".into(),
-        ));
+    if block_size == 0 {
+        return Err(EngineError::InvalidHeader);
     }
 
+    // The directory must be inside the input before any of it is read.
+    let dir_len = (block_count as usize)
+        .checked_mul(12)
+        .ok_or(EngineError::Truncated)?;
+    let dir_end = HEADER_BASE_LEN
+        .checked_add(dir_len)
+        .ok_or(EngineError::Truncated)?;
+    let Some(dir_bytes) = data.get(HEADER_BASE_LEN..dir_end) else {
+        return Err(EngineError::Truncated);
+    };
+
     let mut directory = Vec::with_capacity(block_count as usize);
-    for i in 0..block_count as usize {
-        let base = dir_offset + i * 12;
-        let compressed_len = u32::from_le_bytes(data[base..base + 4].try_into().unwrap());
-        let uncompressed_len = u32::from_le_bytes(data[base + 4..base + 8].try_into().unwrap());
-        let block_crc = u32::from_le_bytes(data[base + 8..base + 12].try_into().unwrap());
+    let mut plain_total: u64 = 0;
+    let mut packed_total: u64 = 0;
+    for (index, entry) in dir_bytes.as_chunks::<12>().0.iter().enumerate() {
+        let compressed_len = le_u32(&entry[0..4]);
+        let uncompressed_len = le_u32(&entry[4..8]);
+        let block_crc = le_u32(&entry[8..12]);
+
+        let is_last = index + 1 == block_count as usize;
+        let length_ok = if is_last {
+            uncompressed_len >= 1 && uncompressed_len <= block_size
+        } else {
+            uncompressed_len == block_size
+        };
+        if !length_ok {
+            return Err(EngineError::InvalidHeader);
+        }
+        // Two sums of at most 2^32 values below 2^32 each: no overflow.
+        plain_total += u64::from(uncompressed_len);
+        packed_total += u64::from(compressed_len);
+
         directory.push(BlockEntry {
             compressed_len,
             uncompressed_len,
             crc32: block_crc,
         });
+    }
+
+    if plain_total != original_size {
+        return Err(EngineError::InvalidHeader);
+    }
+    let blocks_len = (data.len() - dir_end) as u64;
+    if packed_total > blocks_len {
+        return Err(EngineError::Truncated);
+    }
+    if packed_total < blocks_len {
+        return Err(EngineError::TrailingData);
     }
 
     Ok((
@@ -153,6 +189,12 @@ pub fn read_header(data: &[u8]) -> Result<(PpmoHeader, Vec<BlockEntry>, usize), 
     ))
 }
 
+/// Four bytes as a little-endian number. The callers pass slices of exactly
+/// four bytes.
+fn le_u32(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -162,7 +204,7 @@ mod tests {
         let hdr = PpmoHeader {
             flags: FLAG_PARALLEL,
             block_count: 3,
-            original_size: 196_608,
+            original_size: 2 * 65536 + 1024,
             block_size: 65536,
         };
         let dir = vec![
@@ -183,7 +225,9 @@ mod tests {
             },
         ];
 
-        let bytes = write_header(&hdr, &dir);
+        let mut bytes = write_header(&hdr, &dir);
+        // The blocks themselves: the header is only valid in front of them.
+        bytes.resize(bytes.len() + 1234 + 999 + 50, 0);
         let (hdr2, dir2, offset) = read_header(&bytes).unwrap();
 
         assert_eq!(hdr2.flags, hdr.flags);
@@ -217,10 +261,7 @@ mod tests {
             &[],
         );
         bytes[0] = b'X';
-        assert!(matches!(
-            read_header(&bytes),
-            Err(EngineError::InvalidHeader(_))
-        ));
+        assert!(matches!(read_header(&bytes), Err(EngineError::BadMagic)));
     }
 
     #[test]

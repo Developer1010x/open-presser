@@ -139,11 +139,11 @@ impl HuffmanTable {
     /// Returns `(symbol, code_len)`.
     pub fn decode_symbol(&self, bits: u32) -> Result<(u16, u8), EngineError> {
         let idx = (bits >> (32 - MAX_CODE_LEN)) as usize;
-        let (sym, len) = self.decode_table[idx];
-        if sym == u16::MAX {
-            return Err(EngineError::DecompressError("invalid Huffman code".into()));
+        // A table built by `build` for no symbols has no entries at all.
+        match self.decode_table.get(idx) {
+            Some(&(sym, len)) if sym != u16::MAX => Ok((sym, len)),
+            _ => Err(EngineError::InvalidCode),
         }
-        Ok((sym, len))
     }
 }
 
@@ -304,13 +304,18 @@ impl<'a> BitReader<'a> {
         }
     }
 
+    /// How many bits are left to read, in the accumulator and behind it.
+    /// In 64 bits: on a 32-bit machine a slice can hold more bits than a
+    /// `usize` can count.
+    fn bits_left(&self) -> u64 {
+        u64::from(self.bits) + (self.data.len() - self.pos) as u64 * 8
+    }
+
     /// Read exactly `n` bits as a u32.
     pub fn read_bits(&mut self, n: u8) -> Result<u32, EngineError> {
         self.refill();
         if self.bits < n as u32 {
-            return Err(EngineError::DecompressError(
-                "unexpected end of bitstream".into(),
-            ));
+            return Err(EngineError::Truncated);
         }
         self.bits -= n as u32;
         let val = (self.acc >> self.bits) as u32;
@@ -335,39 +340,48 @@ pub fn serialise_table(table: &HuffmanTable) -> Vec<u8> {
     out
 }
 
-/// Deserialise a Huffman table from `data[offset..]`.
+/// Deserialise a Huffman table from the start of `data`.
 /// Returns `(table, bytes_consumed)`.
+///
+/// The table is checked before anything is built from it:
+///
+/// - every symbol exists (at most the end-of-block symbol);
+/// - every code length is between 1 and 15 bits;
+/// - no symbol is listed twice;
+/// - the lengths describe a prefix code (Kraft sum not over 1): more codes
+///   than their lengths have room for would overflow the decode table;
+/// - the end-of-block symbol is there, or a block could never end.
 pub fn deserialise_table(data: &[u8]) -> Result<(HuffmanTable, usize), EngineError> {
-    if data.len() < 2 {
-        return Err(EngineError::DecompressError("table too short".into()));
+    let Some(count) = data.get(..2) else {
+        return Err(EngineError::Truncated);
+    };
+    let count = u16::from_le_bytes([count[0], count[1]]) as usize;
+    if count == 0 || count > EOB as usize + 1 {
+        return Err(EngineError::InvalidTable);
     }
-    let count = u16::from_le_bytes(data[0..2].try_into().unwrap()) as usize;
     let needed = 2 + count * 3;
-    if data.len() < needed {
-        return Err(EngineError::DecompressError("truncated table".into()));
-    }
-    let max_sym = if count == 0 {
-        0usize
-    } else {
-        let mut m = 0usize;
-        for i in 0..count {
-            let base = 2 + i * 3;
-            let sym = u16::from_le_bytes(data[base..base + 2].try_into().unwrap()) as usize;
-            if sym > m {
-                m = sym;
-            }
-        }
-        m + 1
+    let Some(entries) = data.get(2..needed) else {
+        return Err(EngineError::Truncated);
     };
 
-    let mut lengths_map = vec![0u8; max_sym];
-    for i in 0..count {
-        let base = 2 + i * 3;
-        let sym = u16::from_le_bytes(data[base..base + 2].try_into().unwrap()) as usize;
-        let len = data[base + 2];
-        if sym < lengths_map.len() {
-            lengths_map[sym] = len;
+    let mut lengths_map = vec![0u8; EOB as usize + 1];
+    // Each code of length n takes 2^(15 - n) of the 2^15 places there are.
+    let mut places_taken: u32 = 0;
+    for entry in entries.as_chunks::<3>().0 {
+        let sym = u16::from_le_bytes([entry[0], entry[1]]) as usize;
+        let len = entry[2];
+        if sym > EOB as usize || len == 0 || len as usize > MAX_CODE_LEN {
+            return Err(EngineError::InvalidTable);
         }
+        if lengths_map[sym] != 0 {
+            return Err(EngineError::InvalidTable);
+        }
+        lengths_map[sym] = len;
+        // At most 516 entries of at most 2^14 each: far below u32::MAX.
+        places_taken += 1u32 << (MAX_CODE_LEN - len as usize);
+    }
+    if places_taken > 1u32 << MAX_CODE_LEN || lengths_map[EOB as usize] == 0 {
+        return Err(EngineError::InvalidTable);
     }
 
     Ok((HuffmanTable::from_lengths(&lengths_map), needed))
@@ -422,23 +436,43 @@ pub fn encode_tokens(tokens: &[Token]) -> (HuffmanTable, Vec<u8>) {
     (table, bw.finish())
 }
 
+/// Room for this many tokens is taken before the first one is read.
+const FIRST_TOKENS: usize = 4096;
+
 /// Decode bitstream → tokens using `table`.
+///
+/// `max_tokens` is the most tokens the block can hold: every token stands
+/// for at least one byte, so it is the length of the block. More than that
+/// is an error, not a longer list. The bits must end with the end-of-block
+/// code and at most seven bits of padding after it.
 pub fn decode_tokens(
     table: &HuffmanTable,
     bitstream: &[u8],
-    token_capacity: usize,
+    max_tokens: usize,
 ) -> Result<Vec<Token>, EngineError> {
     let mut br = BitReader::new(bitstream);
-    let mut tokens = Vec::with_capacity(token_capacity);
+    // A small start, grown as tokens are really read. `max_tokens` comes
+    // from the input, and even the number of bits is far more than most
+    // streams hold in tokens: neither is a reason to take memory.
+    let mut tokens = Vec::with_capacity(max_tokens.min(FIRST_TOKENS));
 
     loop {
         let bits32 = br.peek32();
         let (sym, len) = table.decode_symbol(bits32)?;
+        // `peek32` fills in zeros past the end. A code that needs more bits
+        // than are left was read from that filling, not from the input.
+        if u64::from(len) > br.bits_left() {
+            return Err(EngineError::Truncated);
+        }
         br.consume(len);
 
         if sym == EOB {
             break;
-        } else if sym < 256 {
+        }
+        if tokens.len() >= max_tokens {
+            return Err(EngineError::LengthMismatch);
+        }
+        if sym < 256 {
             tokens.push(Token::Literal(sym as u8));
         } else {
             // Match: sym = 256 + length
@@ -446,6 +480,11 @@ pub fn decode_tokens(
             let distance = br.read_bits(16)? as u16;
             tokens.push(Token::Match { distance, length });
         }
+    }
+
+    // Only the padding of the last byte may follow the end-of-block code.
+    if br.bits_left() >= 8 {
+        return Err(EngineError::TrailingData);
     }
 
     Ok(tokens)

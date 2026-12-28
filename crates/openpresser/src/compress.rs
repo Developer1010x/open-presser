@@ -29,9 +29,29 @@ impl Default for CompressOptions {
 }
 
 /// Compress `input` with PPMO and return the compressed bytes.
+///
+/// The block size must be between 1 byte and `u32::MAX` bytes: the header
+/// holds it, and every block length, in 32 bits. Anything else is
+/// [`EngineError::InvalidOptions`], and so is an input that would need more
+/// blocks than 32 bits can count. An archive is never written that the
+/// decoder would then refuse.
 pub fn compress(input: &[u8], opts: &CompressOptions) -> Result<Vec<u8>, EngineError> {
+    if opts.block_size == 0 || opts.block_size as u64 > u64::from(u32::MAX) {
+        return Err(EngineError::InvalidOptions);
+    }
+    if input.len().div_ceil(opts.block_size) as u64 > u64::from(u32::MAX) {
+        return Err(EngineError::InvalidOptions);
+    }
     let blocks = split_into_blocks(input, opts.block_size);
     let (compressed, entries) = compress_blocks(&blocks, opts);
+    // A block of data that does not compress comes out a little longer than
+    // it went in, so one close to 4 GiB could pass what 32 bits hold.
+    if compressed
+        .iter()
+        .any(|block| block.len() as u64 > u64::from(u32::MAX))
+    {
+        return Err(EngineError::InvalidOptions);
+    }
 
     let flags = if opts.parallel { FLAG_PARALLEL } else { 0 };
     let header = PpmoHeader {

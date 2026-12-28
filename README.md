@@ -135,13 +135,41 @@ verify(&compressed).unwrap();
 The first chain entry examined is the current position itself, so a depth of 0 or
 1 finds no matches.
 
+### Input from somebody else
+
+`decompress`, `verify`, `inspect` and `block::decompress_block` answer any
+input with `Ok` or `Err`. An archive says how large it is, and that number is
+the sender's, so the caller sets how much one archive may take:
+
+```rust
+use openpresser::{decompress_with_limits, DecodeLimits, EngineError};
+# let received = openpresser::compress(b"abc", &Default::default()).unwrap();
+
+let limits = DecodeLimits {
+    max_block_bytes: 64 * 1024,          // the largest block, decoded
+    max_total_bytes: 10 * 1024 * 1024,   // the largest archive, decoded
+};
+match decompress_with_limits(&received, &limits) {
+    Ok(bytes) => { /* use them */ }
+    Err(EngineError::LimitExceeded) => { /* larger than allowed */ }
+    Err(_) => { /* not a valid archive */ }
+}
+```
+
+`decompress` and `verify` use `DecodeLimits::default()`: 16 MiB a block and
+1 GiB an archive. `DecodeLimits::UNLIMITED` is for input the caller made or
+trusts; the command line tool uses it. No error carries anything read from
+the input.
+
 ## Limitations
 
-- Do not open untrusted archives. Crafted or damaged input can make
-  `decompress` and `verify` panic, or loop while memory grows.
-- `verify` and `decompress` ignore any bytes after the last block.
-- `--block-kb 0` panics on non-empty input. Block sizes of 4 GiB or more do not
-  fit the 32-bit header fields.
+- Do not open untrusted archives yet. The decoder now checks what it reads
+  (`crates/openpresser/tests/hostile.rs`), but it has not been fuzzed.
+- A valid archive can expand a great deal, and every block costs a table of
+  32,768 entries to decode, however small the block. Set `DecodeLimits` for
+  input from somebody else.
+- A block size must be between 1 byte and 4 GiB less one byte: the header
+  holds it in 32 bits. `compress` refuses anything else.
 
 ## Testing & benchmarks
 
