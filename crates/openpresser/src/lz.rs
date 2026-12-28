@@ -1,24 +1,35 @@
-//! LZ77-style hash chain and token types for MOLZ.
+//! LZ77-style hash chain and token types for PPMO.
 //!
-//! Hash function: `v.wrapping_mul(0x9E3779B9) >> 16` → 64K table.
-//! Minimum match length = 4.  Maximum match length = 258.
-//! Maximum match distance = 32768.
+//! The hash maps the four bytes at a position to a 16-bit bucket with
+//! `v.wrapping_mul(0x9E37_79B9) >> 16`. Each bucket is the head of a chain of
+//! prior positions that hashed to it, so finding a candidate copy is a few
+//! pointer walks bounded by `max_depth`.
+//!
+//! Matches run from [`MIN_MATCH`] to [`MAX_MATCH`] bytes and reach at most
+//! [`MAX_DIST`] bytes back.
 
 use crate::EngineError;
 
+/// Shortest match emitted as a copy — anything shorter is cheaper as literals.
 pub const MIN_MATCH: usize = 4;
+/// Longest match the Huffman symbol space can name.
 pub const MAX_MATCH: usize = 258;
+/// Furthest back a copy may reach from its position.
 pub const MAX_DIST: usize = 32768;
 const HASH_SIZE: usize = 65536;
 
-/// A single LZ token (either a literal byte or a back-reference).
+/// A single LZ token: either a literal byte, or a back-reference
+/// (`distance` bytes earlier, `length` bytes copied).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Token {
+    /// A single uncoded byte.
     Literal(u8),
+    /// A copy of `length` bytes from `distance` bytes earlier in the stream.
     Match { distance: u16, length: u16 },
 }
 
-/// Hash chain over a slice of bytes.
+/// Hash chain over a slice of bytes, used to find previous positions whose
+/// first four bytes match a current position.
 pub struct HashChain {
     head: Vec<u32>, // head[hash] = most recent position
     next: Vec<u32>, // next[pos]  = previous position with same hash (0 = none)
@@ -26,6 +37,8 @@ pub struct HashChain {
 }
 
 impl HashChain {
+    /// Create an empty chain that will index up to `data_len` positions and
+    /// visit at most `max_depth` prior positions per lookup.
     pub fn new(data_len: usize, max_depth: usize) -> Self {
         HashChain {
             head: vec![u32::MAX; HASH_SIZE],
@@ -38,11 +51,12 @@ impl HashChain {
         if pos + 4 > data.len() {
             return 0;
         }
-        let v = u32::from_le_bytes(data[pos..pos + 4].try_into().unwrap());
+        let v = u32::from_le_bytes(data[pos..pos + 4].try_into().expect("4-byte slice"));
         ((v.wrapping_mul(0x9E37_79B9)) >> 16) as usize & (HASH_SIZE - 1)
     }
 
-    /// Insert position `pos` into the chain.
+    /// Insert position `pos` into the chain. `pos` must be less than the
+    /// `data_len` passed to [`new`](Self::new).
     pub fn insert(&mut self, data: &[u8], pos: usize) {
         let h = Self::hash4(data, pos);
         let prev = self.head[h];
@@ -50,8 +64,9 @@ impl HashChain {
         self.head[h] = pos as u32;
     }
 
-    /// Find the longest match starting at `pos` going **forward** (pos < end).
-    /// Returns `(distance, length)` if a match ≥ MIN_MATCH is found.
+    /// Find the longest match starting at `pos` going **forward**. Returns
+    /// `(distance, length)` for a match of at least [`MIN_MATCH`] bytes, or
+    /// `None` if nothing qualifies.
     pub fn find_longest_match_forward(&self, data: &[u8], pos: usize) -> Option<(u16, u16)> {
         if pos + MIN_MATCH > data.len() {
             return None;
@@ -71,7 +86,8 @@ impl HashChain {
             }
             let dist = pos - cur_pos;
             if dist == 0 {
-                // should not happen but guard anyway
+                // `tokenise` inserts `pos` before searching, so the chain head
+                // can be `pos` itself; skip it to find an older match.
                 cur = self.next[cur_pos];
                 depth += 1;
                 continue;
@@ -115,11 +131,11 @@ pub fn tokenise(data: &[u8], max_depth: usize) -> Vec<Token> {
                 distance: dist,
                 length: len,
             });
-            // Insert the skipped positions into the chain for future matches
+            // Insert the skipped positions into the chain for future matches.
+            // `pos + len <= data.len()` because `len` is bounded by `max_len`
+            // in `find_longest_match_forward`, so every `pos + i` is in range.
             for i in 1..len as usize {
-                if pos + i < data.len() {
-                    chain.insert(data, pos + i);
-                }
+                chain.insert(data, pos + i);
             }
             pos += len as usize;
         } else {

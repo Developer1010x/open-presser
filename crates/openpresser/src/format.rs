@@ -13,10 +13,17 @@
 
 use crate::EngineError;
 
+/// Magic bytes at offset 0 of every PPMO archive.
 pub const MAGIC: &[u8; 4] = b"PPMO";
+/// PPMO format version this build reads and writes.
 pub const VERSION: u8 = 0x01;
+/// Flag bit set in the header when the blocks were compressed in parallel.
 pub const FLAG_PARALLEL: u8 = 0x01;
-pub const HEADER_BASE_LEN: usize = 26; // bytes 0..26 (before block directory)
+/// Length of the fixed-size part of the header, before the block directory.
+pub const HEADER_BASE_LEN: usize = 26;
+/// Size on disk of one block-directory entry (`compressed_len`,
+/// `uncompressed_len`, `crc32`, each `u32` LE).
+pub const DIR_ENTRY_LEN: usize = 12;
 
 /// Compute CRC32 (ISO 3309 / IEEE 802.3) of `data`.
 pub fn crc32(data: &[u8]) -> u32 {
@@ -48,24 +55,35 @@ const fn make_crc_table() -> [u32; 256] {
     table
 }
 
+/// The fixed-size part of a PPMO archive header.
 #[derive(Debug, Clone)]
 pub struct PpmoHeader {
+    /// Bit flags describing how the archive was produced. See
+    /// [`FLAG_PARALLEL`].
     pub flags: u8,
+    /// Number of blocks in the archive.
     pub block_count: u32,
+    /// Total size, in bytes, of the original (uncompressed) data.
     pub original_size: u64,
+    /// Configured block size in bytes. Every block but the last is exactly
+    /// this large.
     pub block_size: u32,
 }
 
+/// One entry of the per-archive block directory.
 #[derive(Debug, Clone)]
 pub struct BlockEntry {
+    /// Size of the block's compressed payload.
     pub compressed_len: u32,
+    /// Size of the block after decompression.
     pub uncompressed_len: u32,
+    /// CRC32 of the block's uncompressed bytes.
     pub crc32: u32,
 }
 
-/// Serialize the full file header (base + block directory) to a `Vec<u8>`.
+/// Serialise the full file header (base + block directory) to a `Vec<u8>`.
 pub fn write_header(hdr: &PpmoHeader, directory: &[BlockEntry]) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(HEADER_BASE_LEN + directory.len() * 12);
+    let mut buf = Vec::with_capacity(HEADER_BASE_LEN + directory.len() * DIR_ENTRY_LEN);
 
     // bytes 0..22 (before CRC field)
     buf.extend_from_slice(MAGIC); // 0
@@ -129,7 +147,7 @@ pub fn read_header(data: &[u8]) -> Result<(PpmoHeader, Vec<BlockEntry>, usize), 
 
     // The directory must be inside the input before any of it is read.
     let dir_len = (block_count as usize)
-        .checked_mul(12)
+        .checked_mul(DIR_ENTRY_LEN)
         .ok_or(EngineError::Truncated)?;
     let dir_end = HEADER_BASE_LEN
         .checked_add(dir_len)
@@ -141,7 +159,12 @@ pub fn read_header(data: &[u8]) -> Result<(PpmoHeader, Vec<BlockEntry>, usize), 
     let mut directory = Vec::with_capacity(block_count as usize);
     let mut plain_total: u64 = 0;
     let mut packed_total: u64 = 0;
-    for (index, entry) in dir_bytes.as_chunks::<12>().0.iter().enumerate() {
+    for (index, entry) in dir_bytes
+        .as_chunks::<{ DIR_ENTRY_LEN }>()
+        .0
+        .iter()
+        .enumerate()
+    {
         let compressed_len = le_u32(&entry[0..4]);
         let uncompressed_len = le_u32(&entry[4..8]);
         let block_crc = le_u32(&entry[8..12]);

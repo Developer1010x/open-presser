@@ -70,10 +70,11 @@ pub fn decompress_block(
 }
 
 /// Split `data` into blocks of at most `block_size` bytes.
-pub fn split_into_blocks(data: &[u8], block_size: usize) -> Vec<&[u8]> {
-    if data.is_empty() {
-        return vec![];
-    }
+///
+/// # Panics
+///
+/// Panics if `block_size == 0` and `data` is non-empty, via `slice::chunks`.
+pub(crate) fn split_into_blocks(data: &[u8], block_size: usize) -> Vec<&[u8]> {
     data.chunks(block_size).collect()
 }
 
@@ -96,7 +97,7 @@ fn compress_each(blocks: &[&[u8]], opts: &CompressOptions) -> Vec<Vec<u8>> {
 
 /// Compress all blocks, optionally in parallel.
 /// Returns `(compressed_blocks, block_entries)`.
-pub fn compress_blocks(
+pub(crate) fn compress_blocks(
     blocks: &[&[u8]],
     opts: &CompressOptions,
 ) -> (Vec<Vec<u8>>, Vec<BlockEntry>) {

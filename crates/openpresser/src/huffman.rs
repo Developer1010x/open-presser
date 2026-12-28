@@ -1,19 +1,18 @@
-//! Canonical Huffman coding (RFC 1951 compatible).
+//! Canonical, length-limited Huffman coding for PPMO blocks.
+//!
+//! The codec is not DEFLATE: one table covers literals, match lengths and the
+//! end-of-block code, and distances are written raw (not Huffman-coded).
 //!
 //! Symbol space:
-//!   0..=255  — literal bytes
-//!   256      — end-of-block marker
-//!   257..=270 — match lengths (length = symbol - 257 + MIN_MATCH, with overflow handled)
-//!   (distances encoded as raw 16-bit integers inline)
+//! * `0..=255` — literal byte.
+//! * `260..=514` — match of length `symbol - 256` (so lengths `MIN_MATCH..=MAX_MATCH`,
+//!   i.e. 4..=258). Followed in the bitstream by a raw 16-bit little-endian distance.
+//! * `515` — end-of-block (`EOB`), chosen so it sits one above every match symbol.
 //!
-//! Actually, for simplicity MOLZ encodes tokens as follows:
-//!   - Literal: symbol = byte value (0..=255)
-//!   - Match:   symbol = 256 + length (length 4..=258 → symbols 260..=514), distance as raw 15-bit value
-//!   - EOB:     symbol = 515 (= 256 + MAX_MATCH + 1, safely above all match symbols)
-//!
-//! Max code length = 15 bits (Package-Merge clamped).
-//! MSB-first bitstream.
+//! Code lengths are clamped to 15 bits by the Package-Merge algorithm, and the
+//! bitstream is written and read most-significant-bit first.
 
+use crate::lz::Token;
 use crate::EngineError;
 
 const MAX_CODE_LEN: usize = 15;
@@ -27,14 +26,14 @@ const EOB: u16 = 515;
 /// A fully built canonical Huffman table.
 #[derive(Debug, Clone)]
 pub struct HuffmanTable {
-    /// Encode: symbol → (code: u32, len: u8)
+    /// Encoding table: `encode[symbol] = (code, code_length_in_bits)`. A symbol
+    /// not in the table has length 0.
     pub encode: Vec<(u32, u8)>,
-    /// Decode: (code, len) lookup — built as a flat array indexed by code value
-    ///   We use a simple canonical decode table: sorted by (len, code).
-    pub lengths: Vec<(u16, u8)>, // (symbol, length) pairs, sorted for serialisation
-    /// Max symbol value + 1
-    pub symbol_count: usize,
-    /// Decode table: array of (symbol, len) indexed by up to MAX_CODE_LEN bits
+    /// Every symbol in the table as a `(symbol, code_length)` pair, sorted by
+    /// `(length, symbol)` so the canonical codes can be reconstructed.
+    pub lengths: Vec<(u16, u8)>,
+    /// Flat decode table of `(symbol, code_length)`, indexed by the next
+    /// `MAX_CODE_LEN` bits of the input (MSB-aligned).
     decode_table: Vec<(u16, u8)>,
 }
 
@@ -76,7 +75,15 @@ impl HuffmanTable {
         Self::from_lengths(&lengths_map)
     }
 
-    /// Build from a length table `lengths[symbol] = code_length` (0 = not present).
+    /// Build from a length table `lengths_map[symbol] = code_length` (0 = not
+    /// present).
+    ///
+    /// # Panics
+    ///
+    /// The caller must validate `lengths_map` first — see
+    /// [`deserialise_table`] for the rules. An invalid prefix code, a length
+    /// above 15 bits or a symbol past the table's alphabet can cause an
+    /// out-of-bounds write.
     pub fn from_lengths(lengths_map: &[u8]) -> Self {
         let n = lengths_map.len();
         let mut lengths: Vec<(u16, u8)> = lengths_map
@@ -117,7 +124,6 @@ impl HuffmanTable {
         HuffmanTable {
             encode,
             lengths,
-            symbol_count: n,
             decode_table,
         }
     }
@@ -126,11 +132,15 @@ impl HuffmanTable {
         HuffmanTable {
             encode: vec![(0, 0); n],
             lengths: vec![],
-            symbol_count: n,
             decode_table: vec![],
         }
     }
 
+    /// Look up the `(code, length_in_bits)` for `sym`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `sym` is outside the table's alphabet.
     pub fn encode_symbol(&self, sym: u16) -> (u32, u8) {
         self.encode[sym as usize]
     }
@@ -213,6 +223,10 @@ fn merge_sorted(a: Vec<(u64, Vec<u16>)>, b: Vec<(u64, Vec<u16>)>) -> Vec<(u64, V
 // BitWriter (MSB-first)
 // ────────────────────────────────────────────────────────────────────────────
 
+/// Packs bits MSB-first into a byte buffer.
+///
+/// Caller writes a code plus its length; [`finish`](BitWriter::finish) flushes
+/// any trailing bits by zero-padding to the next byte boundary.
 pub struct BitWriter {
     buf: Vec<u8>,
     acc: u64,
@@ -226,6 +240,7 @@ impl Default for BitWriter {
 }
 
 impl BitWriter {
+    /// Create an empty bit writer.
     pub fn new() -> Self {
         BitWriter {
             buf: Vec::new(),
@@ -260,6 +275,8 @@ impl BitWriter {
 // BitReader (MSB-first)
 // ────────────────────────────────────────────────────────────────────────────
 
+/// Reads bits MSB-first from a byte slice, with a 64-bit accumulator kept
+/// topped up from the underlying bytes on demand.
 pub struct BitReader<'a> {
     data: &'a [u8],
     pos: usize, // byte position
@@ -268,6 +285,7 @@ pub struct BitReader<'a> {
 }
 
 impl<'a> BitReader<'a> {
+    /// Create a reader over `data`, starting at the first bit of the first byte.
     pub fn new(data: &'a [u8]) -> Self {
         BitReader {
             data,
@@ -285,7 +303,8 @@ impl<'a> BitReader<'a> {
         }
     }
 
-    /// Peek at the top `MAX_CODE_LEN` bits (MSB-aligned u32) without consuming.
+    /// Return the next up-to-32 bits as a MSB-aligned `u32`, zero-padded on
+    /// the right when fewer than 32 bits remain. The bits are not consumed.
     pub fn peek32(&mut self) -> u32 {
         self.refill();
         if self.bits >= 32 {
@@ -295,7 +314,11 @@ impl<'a> BitReader<'a> {
         }
     }
 
-    /// Consume `n` bits.
+    /// Consume `n` bits already read with [`peek32`](Self::peek32).
+    ///
+    /// # Panics
+    ///
+    /// Panics if `n > 31` because the bit mask is built with a shift.
     pub fn consume(&mut self, n: u8) {
         self.bits = self.bits.saturating_sub(n as u32);
         // Mask off consumed bits
@@ -390,8 +413,6 @@ pub fn deserialise_table(data: &[u8]) -> Result<(HuffmanTable, usize), EngineErr
 // ────────────────────────────────────────────────────────────────────────────
 // Encode / decode token streams
 // ────────────────────────────────────────────────────────────────────────────
-
-use crate::lz::Token;
 
 /// Encode tokens → (HuffmanTable, bitstream bytes).
 pub fn encode_tokens(tokens: &[Token]) -> (HuffmanTable, Vec<u8>) {
@@ -493,7 +514,6 @@ pub fn decode_tokens(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::lz::Token;
 
     #[test]
     fn canonical_codes_deterministic() {

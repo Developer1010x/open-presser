@@ -40,8 +40,11 @@ Paths are relative to `crates/`.
 
 ## Environment
 
-- Rust (2021 edition) and Cargo. No minimum Rust version is declared.
-- A C compiler, as the `zstd` dependency builds the C zstd library.
+- Rust 1.88+ (2021 edition) and Cargo. The minimum is declared in
+  `Cargo.toml` and checked in CI.
+- A C compiler, needed only by the `weissman` and CLI crates because the
+  `zstd` dependency builds the C zstd library; the core `openpresser` crate
+  has no C dependency.
 - Dependency versions are locked in `Cargo.lock`.
 
 ## Out of scope

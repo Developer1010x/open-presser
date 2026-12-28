@@ -29,7 +29,8 @@ use crate::{
 pub struct ArchiveInfo {
     /// PPMO format version byte.
     pub version: u8,
-    /// `true` if the archive was produced with parallel block compression.
+    /// `true` if the archive header has [`FLAG_PARALLEL`](crate::format::FLAG_PARALLEL)
+    /// set, i.e. the compressor was asked to run its block pass in parallel.
     pub parallel: bool,
     /// Number of blocks in the archive.
     pub block_count: u32,
@@ -47,14 +48,13 @@ pub struct ArchiveInfo {
     pub space_saving: f64,
 }
 
-/// `version` byte is fixed by the parser, but exposing it keeps callers honest
-/// if the format ever grows additional versions.
-const PPMO_VERSION: u8 = crate::format::VERSION;
-
 /// Read an archive's metadata without decompressing any block payloads.
 ///
-/// This only parses and CRC-checks the header/block directory, so it is cheap
-/// even for very large archives. Use [`verify`] for a full integrity check.
+/// This parses and CRC-checks the fixed-size part of the header (its own
+/// CRC32 covers bytes 0..22). The block directory is consistency-checked —
+/// its lengths must add up to the header's size and fill the input exactly —
+/// but there is no checksum over the directory itself, and no block payload
+/// is read. Use [`verify`] for a full integrity check.
 pub fn inspect(input: &[u8]) -> Result<ArchiveInfo, EngineError> {
     let (header, _directory, _data_offset) = read_header(input)?;
 
@@ -70,7 +70,7 @@ pub fn inspect(input: &[u8]) -> Result<ArchiveInfo, EngineError> {
     };
 
     Ok(ArchiveInfo {
-        version: PPMO_VERSION,
+        version: crate::format::VERSION,
         parallel: header.flags & crate::format::FLAG_PARALLEL != 0,
         block_count: header.block_count,
         original_size,
@@ -124,8 +124,7 @@ mod tests {
     fn opts() -> CompressOptions {
         CompressOptions {
             parallel: false,
-            block_size: 65536,
-            max_depth: 32,
+            ..Default::default()
         }
     }
 
@@ -141,7 +140,7 @@ mod tests {
         assert_eq!(meta.block_count, 4); // 200_000 / 65_536 -> 4 blocks
         assert!(meta.ratio > 1.0);
         assert!(meta.space_saving > 0.0 && meta.space_saving < 1.0);
-        assert_eq!(meta.version, PPMO_VERSION);
+        assert_eq!(meta.version, crate::format::VERSION);
     }
 
     #[test]

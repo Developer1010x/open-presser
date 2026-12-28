@@ -3,10 +3,12 @@
 ![Rust: from scratch](https://img.shields.io/badge/Rust-from_scratch-000000?logo=rust&logoColor=white) ![Codec: PPMO (middle-out)](https://img.shields.io/badge/Codec-PPMO_(middle--out)-6E40C9) ![Parallel: rayon](https://img.shields.io/badge/Parallel-rayon-DEA584) [![Licence: MIT](https://img.shields.io/badge/Licence-MIT-2EA44F)](LICENSE)
 
 OpenPresser is a from-scratch **lossless compression toolkit** written in Rust,
-built around a "middle-out" bidirectional codec (PPMO — *Presser Middle-Out*).
-It ships a reusable compression library, a command-line tool, and a benchmark
-harness that scores PPMO against `gzip` using a Weissman-style metric, with
-`zstd` shown for comparison.
+built around a "middle-out" split-at-pivot codec (PPMO — *Presser Middle-Out*).
+Each block picks a pivot and tokenises its two parts independently; both parts
+are matched forward in their own LZ history, so decoding is linear in each
+part. It ships a reusable compression library, a command-line tool, and a
+benchmark harness that scores PPMO against `gzip` using a Weissman-style
+metric, with `zstd` shown for comparison.
 
 ## How it works
 
@@ -54,7 +56,9 @@ crates/
   openpresser/  PPMO codec: blocks, middle-out, LZ, Huffman, framing, inspect/verify
   weissman/     Weissman-score benchmark vs. gzip + zstd
   cli/          `openpresser` command-line front-end
-testdata/    Sample corpora (dickens.txt, random.bin)
+docs/           Requirements and design notes
+testdata/      Sample inputs used by the tests (`dickens.txt`) and ad-hoc
+               benchmarks (`random.bin`)
 ```
 
 ## Building
@@ -142,8 +146,9 @@ input with `Ok` or `Err`. An archive says how large it is, and that number is
 the sender's, so the caller sets how much one archive may take:
 
 ```rust
-use openpresser::{decompress_with_limits, DecodeLimits, EngineError};
-# let received = openpresser::compress(b"abc", &Default::default()).unwrap();
+use openpresser::{compress, decompress_with_limits, DecodeLimits, EngineError};
+
+let received = compress(b"abc", &Default::default()).unwrap();
 
 let limits = DecodeLimits {
     max_block_bytes: 64 * 1024,          // the largest block, decoded
@@ -181,8 +186,8 @@ cargo bench -p openpresser                         # criterion micro-benchmarks
 
 The tests read `testdata/dickens.txt` from the repository and fail when it
 is missing. CI (`.github/workflows/ci.yml`) runs formatting, clippy, the
-tests on Linux, macOS and Windows, a build on Rust 1.88, and a check that the
-library crate does not print.
+tests on Linux, macOS and Windows, a `cargo check` on Rust 1.88, and a check
+that the library crate does not print.
 
 ## Documentation
 

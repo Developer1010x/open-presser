@@ -15,13 +15,13 @@ use openpresser::{
     compress, decompress_with_limits, inspect, verify_with_limits, ArchiveInfo, CompressOptions,
     DecodeLimits,
 };
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+use weissman::{compute_score, display_score};
 
 /// The files this tool opens are the user's own, of any size the user chose
 /// to make. The library's default limits are for input from somebody else.
 const LIMITS: DecodeLimits = DecodeLimits::UNLIMITED;
-use std::path::PathBuf;
-use std::time::Instant;
-use weissman::{compute_score, display_score};
 
 // ── CLI definition ────────────────────────────────────────────────────────
 
@@ -111,16 +111,21 @@ fn main() -> Result<()> {
     }
 }
 
+/// Read `path` into memory, with a human error if the read fails.
+fn read_input(path: &Path) -> Result<Vec<u8>> {
+    std::fs::read(path).with_context(|| format!("reading {}", path.display()))
+}
+
 // ── Compress ─────────────────────────────────────────────────────────────
 
 fn cmd_compress(
-    input: &PathBuf,
-    output: &PathBuf,
+    input: &Path,
+    output: &Path,
     block_kb: usize,
     depth: usize,
     parallel: bool,
 ) -> Result<()> {
-    let data = std::fs::read(input).with_context(|| format!("reading {}", input.display()))?;
+    let data = read_input(input)?;
 
     let pb = progress_bar(data.len() as u64, "Compressing");
 
@@ -132,8 +137,7 @@ fn cmd_compress(
     };
 
     let start = Instant::now();
-    let compressed =
-        compress(&data, &opts).map_err(|e| anyhow::anyhow!("compression failed: {}", e))?;
+    let compressed = compress(&data, &opts).context("compression failed")?;
     let elapsed = start.elapsed();
 
     pb.finish_and_clear();
@@ -157,14 +161,13 @@ fn cmd_compress(
 
 // ── Decompress ───────────────────────────────────────────────────────────
 
-fn cmd_decompress(input: &PathBuf, output: &PathBuf) -> Result<()> {
-    let data = std::fs::read(input).with_context(|| format!("reading {}", input.display()))?;
+fn cmd_decompress(input: &Path, output: &Path) -> Result<()> {
+    let data = read_input(input)?;
 
     let pb = progress_bar(data.len() as u64, "Decompressing");
 
     let start = Instant::now();
-    let original = decompress_with_limits(&data, &LIMITS)
-        .map_err(|e| anyhow::anyhow!("decompression failed: {}", e))?;
+    let original = decompress_with_limits(&data, &LIMITS).context("decompression failed")?;
     let elapsed = start.elapsed();
 
     pb.finish_and_clear();
@@ -183,8 +186,8 @@ fn cmd_decompress(input: &PathBuf, output: &PathBuf) -> Result<()> {
 
 // ── Bench ────────────────────────────────────────────────────────────────
 
-fn cmd_bench(input: &PathBuf, iters: usize) -> Result<()> {
-    let data = std::fs::read(input).with_context(|| format!("reading {}", input.display()))?;
+fn cmd_bench(input: &Path, iters: usize) -> Result<()> {
+    let data = read_input(input)?;
 
     println!(
         "Benchmarking {} ({} bytes, {} iterations)…",
@@ -201,8 +204,8 @@ fn cmd_bench(input: &PathBuf, iters: usize) -> Result<()> {
 
 // ── Score ────────────────────────────────────────────────────────────────
 
-fn cmd_score(input: &PathBuf) -> Result<()> {
-    let data = std::fs::read(input).with_context(|| format!("reading {}", input.display()))?;
+fn cmd_score(input: &Path) -> Result<()> {
+    let data = read_input(input)?;
 
     println!("Scoring {} ({} bytes)…", input.display(), data.len());
 
@@ -214,10 +217,10 @@ fn cmd_score(input: &PathBuf) -> Result<()> {
 
 // ── Info ─────────────────────────────────────────────────────────────────
 
-fn cmd_info(input: &PathBuf) -> Result<()> {
-    let data = std::fs::read(input).with_context(|| format!("reading {}", input.display()))?;
+fn cmd_info(input: &Path) -> Result<()> {
+    let data = read_input(input)?;
 
-    let info = inspect(&data).map_err(|e| anyhow::anyhow!("not a valid PPMO archive: {}", e))?;
+    let info = inspect(&data).context("not a valid PPMO archive")?;
 
     print_info(&input.display().to_string(), &info);
     Ok(())
@@ -225,20 +228,16 @@ fn cmd_info(input: &PathBuf) -> Result<()> {
 
 // ── Verify ───────────────────────────────────────────────────────────────
 
-fn cmd_verify(input: &PathBuf) -> Result<()> {
-    let data = std::fs::read(input).with_context(|| format!("reading {}", input.display()))?;
+fn cmd_verify(input: &Path) -> Result<()> {
+    let data = read_input(input)?;
 
-    match verify_with_limits(&data, &LIMITS) {
-        Ok(info) => {
-            print_info(&input.display().to_string(), &info);
-            println!(
-                "OK: archive is intact ({} block(s) verified)",
-                info.block_count
-            );
-            Ok(())
-        }
-        Err(e) => Err(anyhow::anyhow!("integrity check failed: {}", e)),
-    }
+    let info = verify_with_limits(&data, &LIMITS).context("integrity check failed")?;
+    print_info(&input.display().to_string(), &info);
+    println!(
+        "OK: archive is intact ({} block(s) verified)",
+        info.block_count
+    );
+    Ok(())
 }
 
 fn print_info(path: &str, info: &ArchiveInfo) {
@@ -264,7 +263,7 @@ fn progress_bar(len: u64, msg: &'static str) -> ProgressBar {
         ProgressStyle::with_template(
             "{msg} [{elapsed_precise}] [{bar:40.cyan/blue}] {bytes}/{total_bytes} ({eta})",
         )
-        .unwrap()
+        .expect("progress template is a fixed string")
         .progress_chars("=>-"),
     );
     pb.set_message(msg);

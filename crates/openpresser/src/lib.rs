@@ -1,6 +1,7 @@
 //! OpenPresser Middle-Out (PPMO) compression engine.
 //!
-//! Public API:
+//! # Example
+//!
 //! ```
 //! use openpresser::{compress, decompress, CompressOptions};
 //!
@@ -10,8 +11,20 @@
 //! assert_eq!(original, b"hello world");
 //! ```
 //!
+//! # Module map
+//!
+//! The pipeline is [`compress`](compress::compress) → [`block`] (split and
+//! per-block work) → [`middle_out`] (pivot and two-part tokenising) →
+//! [`lz`] (hash-chain LZ77) → [`huffman`] (codes and bitstream); [`format`]
+//! frames the archive. [`decompress`](decompress::decompress) walks the same
+//! pipeline back the other way, and [`info`] inspects or verifies an archive
+//! without returning the decompressed bytes.
+//!
+//! # Features
+//!
 //! The `parallel` feature (on by default) compresses the blocks of one input
-//! on several threads. Without it the same bytes are produced on one thread.
+//! on several threads via [`rayon`](https://crates.io/crates/rayon). Without
+//! it the same bytes are produced on one thread.
 
 #![forbid(unsafe_code)]
 
@@ -92,6 +105,9 @@ pub enum EngineError {
     #[error("the compression options cannot be used")]
     InvalidOptions,
 
+    /// An error from the underlying I/O stack. Not produced by the in-memory
+    /// public API, but kept so helpers that do read or write can use the same
+    /// error type.
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -103,8 +119,7 @@ mod integration_tests {
     fn round_trip(data: &[u8], parallel: bool) {
         let opts = CompressOptions {
             parallel,
-            block_size: 65536,
-            max_depth: 32,
+            ..Default::default()
         };
         let compressed = compress(data, &opts).expect("compress failed");
         let recovered = decompress(&compressed).expect("decompress failed");
@@ -166,13 +181,11 @@ mod integration_tests {
 
         let seq_opts = CompressOptions {
             parallel: false,
-            block_size: 65536,
-            max_depth: 32,
+            ..Default::default()
         };
         let par_opts = CompressOptions {
             parallel: true,
-            block_size: 65536,
-            max_depth: 32,
+            ..Default::default()
         };
 
         let seq_compressed = compress(&data, &seq_opts).unwrap();
@@ -187,15 +200,7 @@ mod integration_tests {
 
     #[test]
     fn multi_block() {
-        let data = vec![0xABu8; 200_000];
-        let opts = CompressOptions {
-            parallel: false,
-            block_size: 65536,
-            max_depth: 32,
-        };
-        let compressed = compress(&data, &opts).unwrap();
-        let recovered = decompress(&compressed).unwrap();
-        assert_eq!(recovered, data);
+        round_trip(&vec![0xABu8; 200_000], false);
     }
 
     /// The sample text that ships with the repository. A test that needs it
@@ -217,12 +222,7 @@ mod integration_tests {
     fn dickens_file_round_trip_via_file() {
         // Mimics the CLI: compress, write to a file, read it back, decompress.
         let data = dickens();
-        let opts = CompressOptions {
-            parallel: true,
-            block_size: 65536,
-            max_depth: 32,
-        };
-        let compressed = compress(&data, &opts).expect("compress failed");
+        let compressed = compress(&data, &CompressOptions::default()).expect("compress failed");
 
         // A file of this test run's own, in the system's temporary folder.
         // `create_new` makes it and fails if the name is there already, so
