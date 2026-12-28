@@ -86,8 +86,12 @@ pub fn roundtrip(data: &[u8]) {
     let block_size = BLOCK_SIZES[choice[0] as usize % BLOCK_SIZES.len()];
     let max_depth = choice[1] as usize % 65;
     // Every block costs a table of 32,768 entries on each side today, so an
-    // input cut into many blocks makes a run crawl. Eight blocks are enough
-    // to have a first, a middle and a short last one.
+    // input cut into many blocks makes a run crawl. At most eight blocks.
+    //
+    // For the largest block size, the default one, how many blocks there
+    // are depends on how long an input the fuzzer is allowed to make: this
+    // target is run with `-max_len=200000`, which is three blocks, two of
+    // them full. With a shorter limit it would never make a full block.
     let plain = &plain[..plain.len().min(block_size * 8)];
 
     let options = CompressOptions {

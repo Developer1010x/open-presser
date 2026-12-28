@@ -60,6 +60,10 @@ cargo +nightly fuzz run structured fuzz/corpus/structured fuzz/seeds/structured 
   "memory grows" fail a run.
 - `-timeout=10`: one input that takes more than 10 seconds is a finding. This
   is what makes "loops" fail a run.
+- `-max_len=65536` is the longest input the fuzzer makes. **For `roundtrip`
+  use `-max_len=200000`**: its input is the data to compress, and with the
+  default block size of 64 KiB a shorter limit never makes a full block or a
+  second one.
 - `fuzz/corpus/<target>` is where the fuzzer keeps the inputs it finds
   interesting. It is not in git.
 
@@ -78,17 +82,22 @@ be 0 or close to it.
 Both start from the seeds in the repository and use the limits above. A
 failing input is kept as a file to download from the run.
 
+Both use one nightly compiler by date, `nightly-2026-12-27`, the one the
+recorded runs below used. "The newest nightly" would let a broken nightly fail
+the fuzz jobs of a pull request that changed nothing. Move the date on
+purpose, in both workflow files and here.
+
 ## Runs
 
 ### 28 to 29 December 2026: one hour for each target, no finding
 
 | | |
 |---|---|
-| Code | commit `743d665` on the branch `feat/bhavana-b11-fuzzing`. Its library source is equal to `master` at `bd2d724` |
+| Code | the branch `feat/bhavana-b11-fuzzing`, whose library source is equal to `master` at `bd2d724`. Commit `743d665` for the first four targets, `385966c` for `roundtrip` |
 | Compiler | rustc 1.103.0-nightly (087137af9 2026-12-26) |
 | Tool | cargo-fuzz 0.13.2 |
 | Machine | Linux 7.0.0-48-generic, x86_64, 8 cores, one run at a time |
-| Command | as under "How to run it", with `-max_total_time=3600` |
+| Command | as under "How to run it", with `-max_total_time=3600`, and `-max_len=200000` for `roundtrip` |
 
 | Target | Executions | Seconds | Peak memory | Slowest input | Findings |
 |---|---|---|---|---|---|
@@ -96,10 +105,17 @@ failing input is kept as a file to download from the run.
 | `decompress` | 5,393,945 | 3,601 | 374 MB | under 1 s | 0 |
 | `decompress_block` | 16,957,005 | 3,601 | 381 MB | under 1 s | 0 |
 | `deserialise_table` | 14,372,377 | 3,601 | 371 MB | under 1 s | 0 |
-| `roundtrip` | 30,874 | 3,601 | 428 MB | under 1 s | 0 |
+| `roundtrip` | 15,498 | 3,602 | 444 MB | under 1 s | 0 |
 
-37,329,914 executions in all. No crash, no timeout, no run over the memory
+37,314,538 executions in all. No crash, no timeout, no run over the memory
 limit. The machine did not sleep during any of them.
+
+`roundtrip` was run twice. The first hour (30,874 executions, no finding)
+used `-max_len=65536`, and a review pointed out that it could then never make
+a full block of the default 64 KiB size. The hour in the table used
+`-max_len=200000` and a seed of three default-size blocks. Of the inputs the
+fuzzer kept from it, 17 hold at least one full default-size block and 4 hold
+two.
 
 The memory figures are those of the whole fuzzing process, sanitizer
 included, not of the decoder alone.

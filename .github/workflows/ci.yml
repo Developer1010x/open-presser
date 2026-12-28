@@ -100,7 +100,13 @@ jobs:
         working-directory: crates/openpresser
     steps:
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@nightly
+      # A nightly by date, not "the newest": a nightly that breaks the
+      # sanitizer or the fuzzing runtime would otherwise fail these jobs on
+      # pull requests that changed nothing. This is the one the recorded
+      # runs in docs/FUZZING.md used. Move it on purpose.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-12-27
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: crates/openpresser/fuzz
@@ -111,7 +117,8 @@ jobs:
           cargo fuzz run ${{ matrix.target }}
           fuzz/corpus/${{ matrix.target }} fuzz/seeds/${{ matrix.target }}
           --
-          -max_total_time=60 -rss_limit_mb=1024 -timeout=10 -max_len=65536
+          -max_total_time=60 -rss_limit_mb=1024 -timeout=10
+          -max_len=${{ matrix.target == 'roundtrip' && '200000' || '65536' }}
           -print_final_stats=1
       # The input that failed, so it can be fixed and kept as a test.
       - name: Keep the failing input
