@@ -55,6 +55,14 @@ impl HashChain {
         }
     }
 
+    /// Make room for data of up to `data_len` positions now, so that no
+    /// later [`reset`](Self::reset) for that much or less has to.
+    pub(crate) fn reserve(&mut self, data_len: usize) {
+        if self.next.len() < data_len {
+            self.next.resize(data_len, u32::MAX);
+        }
+    }
+
     /// Empty the chain, for a new piece of data of up to `data_len`
     /// positions and lookups of at most `max_depth` steps.
     pub fn reset(&mut self, data_len: usize, max_depth: usize) {

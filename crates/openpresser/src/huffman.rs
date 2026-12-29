@@ -78,6 +78,9 @@ impl HuffmanTable {
     pub(crate) fn rebuild(&mut self, lengths_map: &[u8], decode: bool) {
         let n = lengths_map.len();
         self.lengths.clear();
+        // Room for every symbol at once: a later table with more symbols in
+        // use than this one must not have to ask for more.
+        self.lengths.reserve(n);
         self.lengths.extend(
             lengths_map
                 .iter()

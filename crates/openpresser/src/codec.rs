@@ -85,6 +85,9 @@ impl Encoder {
         // same length never has to ask for more: every byte its own token.
         self.tokens.reserve(src.len());
         out.reserve(8 + TokenCoder::largest_output(src.len()));
+        // The block is searched in two parts, and where it is cut depends on
+        // what is in it: room for the longest part there can be.
+        self.chain.reserve(src.len());
 
         let (pivot, left_count) =
             encode_parts(&mut self.chain, src, self.max_depth, &mut self.tokens);
