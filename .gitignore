@@ -6,6 +6,8 @@
 
 # Compressed sample output produced while testing the CLI
 *.ppmo
+# ... but not the archives kept as test references.
+!testdata/golden/*.ppmo
 
 # Editor / OS noise
 .idea/

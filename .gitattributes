@@ -1,0 +1,6 @@
+# Test inputs that are bytes, not text. No line-ending conversion, ever: a
+# changed byte in one of these is a failed test on that machine.
+testdata/golden/*.ppmo binary
+crates/openpresser/fuzz/seeds/** binary
+crates/openpresser/fuzz/regressions/*/** binary
+testdata/random.bin binary
