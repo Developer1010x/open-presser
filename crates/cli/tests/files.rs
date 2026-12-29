@@ -1,0 +1,217 @@
+//! The `openpresser` program and the files it is given: a command that
+//! fails must leave every file as it found it.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+/// A folder of this test's own, empty.
+fn folder(name: &str) -> PathBuf {
+    let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("cli-files-{name}"));
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
+fn run(arguments: &[&std::ffi::OsStr]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_openpresser"))
+        .args(arguments)
+        .output()
+        .unwrap()
+}
+
+fn text() -> Vec<u8> {
+    b"it was the best of times, it was the worst of times. ".repeat(400)
+}
+
+/// The files in `folder`, by name.
+fn names(folder: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn there_and_back_leaves_only_the_files_asked_for() {
+    let folder = folder("round");
+    let (plain, packed, back) = (
+        folder.join("a.txt"),
+        folder.join("a.ppmo"),
+        folder.join("b.txt"),
+    );
+    std::fs::write(&plain, text()).unwrap();
+
+    assert!(run(&["compress".as_ref(), plain.as_ref(), packed.as_ref()])
+        .status
+        .success());
+    assert!(run(&["verify".as_ref(), packed.as_ref()]).status.success());
+    assert!(run(&["info".as_ref(), packed.as_ref()]).status.success());
+    assert!(
+        run(&["decompress".as_ref(), packed.as_ref(), back.as_ref()])
+            .status
+            .success()
+    );
+
+    assert!(std::fs::read(&back).unwrap() == text());
+    assert!(std::fs::metadata(&packed).unwrap().len() < text().len() as u64);
+    // No file with a made-up name is left behind.
+    assert_eq!(names(&folder), ["a.ppmo", "a.txt", "b.txt"]);
+}
+
+/// `compress a a` once read all of `a` and then wrote over it. It must not
+/// now empty `a` before reading it.
+#[test]
+fn a_file_can_be_compressed_onto_itself() {
+    let folder = folder("onto-itself");
+    let file = folder.join("notes.txt");
+    std::fs::write(&file, text()).unwrap();
+
+    let done = run(&["compress".as_ref(), file.as_ref(), file.as_ref()]);
+    assert!(
+        done.status.success(),
+        "{}",
+        String::from_utf8_lossy(&done.stderr)
+    );
+    let packed = std::fs::read(&file).unwrap();
+    assert!(packed.starts_with(b"PPMO") && packed.len() < text().len());
+
+    // And back onto itself.
+    assert!(run(&["decompress".as_ref(), file.as_ref(), file.as_ref()])
+        .status
+        .success());
+    assert!(std::fs::read(&file).unwrap() == text());
+    assert_eq!(names(&folder), ["notes.txt"]);
+}
+
+/// A command that fails leaves a file that was at the output's place as it
+/// was, and leaves nothing new.
+#[test]
+fn a_failed_command_leaves_what_was_there() {
+    let folder = folder("failed");
+    let (plain, kept, bad) = (
+        folder.join("a.txt"),
+        folder.join("kept"),
+        folder.join("bad.ppmo"),
+    );
+    std::fs::write(&plain, text()).unwrap();
+    std::fs::write(&kept, b"I was here first").unwrap();
+
+    // Not an archive.
+    let done = run(&["decompress".as_ref(), plain.as_ref(), kept.as_ref()]);
+    assert!(!done.status.success());
+    assert_eq!(std::fs::read(&kept).unwrap(), b"I was here first");
+
+    // An archive with its last byte changed: all blocks but the last decode.
+    assert!(run(&[
+        "compress".as_ref(),
+        plain.as_ref(),
+        bad.as_ref(),
+        "--block-kb".as_ref(),
+        "1".as_ref()
+    ])
+    .status
+    .success());
+    let mut bytes = std::fs::read(&bad).unwrap();
+    *bytes.last_mut().unwrap() ^= 0xFF;
+    std::fs::write(&bad, &bytes).unwrap();
+    assert!(!run(&["decompress".as_ref(), bad.as_ref(), kept.as_ref()])
+        .status
+        .success());
+    assert_eq!(std::fs::read(&kept).unwrap(), b"I was here first");
+    assert!(!run(&["verify".as_ref(), bad.as_ref()]).status.success());
+
+    // Options the library refuses.
+    let done = run(&[
+        "compress".as_ref(),
+        plain.as_ref(),
+        kept.as_ref(),
+        "--block-kb".as_ref(),
+        "0".as_ref(),
+    ]);
+    assert!(!done.status.success());
+    assert_eq!(std::fs::read(&kept).unwrap(), b"I was here first");
+
+    // An input that is not there.
+    let missing = folder.join("missing");
+    assert!(
+        !run(&["compress".as_ref(), missing.as_ref(), kept.as_ref()])
+            .status
+            .success()
+    );
+    assert_eq!(std::fs::read(&kept).unwrap(), b"I was here first");
+
+    // The same with no file at the output's place: none appears.
+    let none = folder.join("none");
+    assert!(!run(&["decompress".as_ref(), bad.as_ref(), none.as_ref()])
+        .status
+        .success());
+    assert_eq!(names(&folder), ["a.txt", "bad.ppmo", "kept"]);
+}
+
+/// A file that may not be written is not removed for it.
+#[cfg(unix)]
+#[test]
+fn an_output_that_may_not_be_written_is_not_removed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = folder("read-only");
+    let (plain, kept) = (folder.join("a.txt"), folder.join("kept.ppmo"));
+    std::fs::write(&plain, text()).unwrap();
+    std::fs::write(&kept, b"I was here first").unwrap();
+    std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o444)).unwrap();
+
+    // The folder can be written to, so the command succeeds: the new file
+    // takes the old one's name, as `mv` would do it. What matters is that a
+    // failure does not cost the old file, so make it fail.
+    let done = run(&[
+        "compress".as_ref(),
+        plain.as_ref(),
+        kept.as_ref(),
+        "--block-kb".as_ref(),
+        "0".as_ref(),
+    ]);
+    assert!(!done.status.success());
+    assert_eq!(std::fs::read(&kept).unwrap(), b"I was here first");
+    assert_eq!(names(&folder), ["a.txt", "kept.ppmo"]);
+}
+
+/// An input that does not say how long it is: read whole, then compressed.
+#[cfg(unix)]
+#[test]
+fn a_pipe_can_be_compressed() {
+    use std::process::Stdio;
+
+    let folder = folder("pipe");
+    let (packed, back) = (folder.join("p.ppmo"), folder.join("p.txt"));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_openpresser"))
+        .args([
+            "compress".as_ref(),
+            Path::new("/dev/stdin").as_os_str(),
+            packed.as_os_str(),
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    {
+        use std::io::Write;
+        child.stdin.take().unwrap().write_all(&text()).unwrap();
+    }
+    assert!(child.wait().unwrap().success());
+    assert!(
+        run(&["decompress".as_ref(), packed.as_ref(), back.as_ref()])
+            .status
+            .success()
+    );
+    assert!(std::fs::read(&back).unwrap() == text());
+
+    // A device as the output is written to, and is still there afterwards.
+    assert!(
+        run(&["decompress".as_ref(), packed.as_ref(), "/dev/null".as_ref()])
+            .status
+            .success()
+    );
+    assert!(Path::new("/dev/null").exists());
+}

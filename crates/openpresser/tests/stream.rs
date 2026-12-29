@@ -371,3 +371,108 @@ fn a_reader_that_failed_stays_failed() {
     assert!(reader.read(&mut buffer).is_err());
     assert!(reader.read(&mut buffer).is_err());
 }
+
+/// A connection that carries more than the archive: a reader told to stop
+/// at the archive's end reads exactly its bytes, and leaves the rest.
+#[test]
+fn a_reader_can_stop_where_the_archive_ends() {
+    let plain = text(5000);
+    let archive = compress(&plain, &options(1000)).unwrap();
+
+    // An input that never ends. Read as a whole archive it has something
+    // after it; read to the archive's end it is fine.
+    let endless = || Endless {
+        start: archive.clone(),
+        read: 0,
+    };
+    let mut input = endless();
+    let mut reader = ArchiveReader::new(&mut input).unwrap();
+    let error = reader.read_to_end(&mut Vec::new()).unwrap_err();
+    assert!(matches!(
+        error.get_ref().and_then(|inner| inner.downcast_ref()),
+        Some(EngineError::TrailingData)
+    ));
+
+    let mut input = endless();
+    let mut reader = ArchiveReader::new(&mut input)
+        .unwrap()
+        .stopping_at_its_end();
+    let mut back = Vec::new();
+    reader.read_to_end(&mut back).unwrap();
+    assert!(back == plain);
+    // Asked again, it still says "the end", and still reads nothing more.
+    assert_eq!(reader.read(&mut [0u8; 8]).unwrap(), 0);
+    assert_eq!(input.read, archive.len());
+
+    // What follows the archive is there for whoever reads next.
+    let mut both = archive.clone();
+    both.extend_from_slice(b"the next message");
+    let mut input = &both[..];
+    let mut reader = ArchiveReader::new(&mut input)
+        .unwrap()
+        .stopping_at_its_end();
+    reader.read_to_end(&mut back).unwrap();
+    assert_eq!(input, b"the next message");
+}
+
+/// An output that takes some bytes and then fails, once.
+struct FailsOnce {
+    inner: Cursor<Vec<u8>>,
+    room: usize,
+    failed: bool,
+}
+
+impl Write for FailsOnce {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if !self.failed && buf.len() > self.room {
+            // Part of it goes out, as on a disk that fills up.
+            self.inner.write_all(&buf[..self.room])?;
+            self.failed = true;
+            return Err(std::io::Error::other("no room"));
+        }
+        if !self.failed {
+            self.room -= buf.len();
+        }
+        self.inner.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+impl Seek for FailsOnce {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(to)
+    }
+}
+
+/// After a write to its output failed, a writer does not go on: part of a
+/// block may be out, and anything written after it would lie where the
+/// directory does not say. `finish` must not return an archive.
+#[test]
+fn a_writer_whose_output_failed_stays_failed() {
+    let plain = noise(4000);
+    // Room for the header, the directory, and part of the first block.
+    let output = FailsOnce {
+        inner: Cursor::new(Vec::new()),
+        room: 26 + 4 * 12 + 300,
+        failed: false,
+    };
+    let mut writer = ArchiveWriter::new(output, plain.len() as u64, &options(1000)).unwrap();
+    let error = writer.write_all(&plain).unwrap_err();
+    assert_eq!(error.to_string(), "no room");
+    // The output works again; the writer does not.
+    assert!(writer.write(b"x").is_err());
+    assert!(writer.write_all(&plain[1000..]).is_err());
+    assert!(matches!(writer.finish(), Err(EngineError::Io(_))));
+
+    // The same when the failing block is the last one, written by `finish`.
+    let output = FailsOnce {
+        inner: Cursor::new(Vec::new()),
+        room: 26 + 12 + 100,
+        failed: false,
+    };
+    let mut writer = ArchiveWriter::new(output, 900, &options(1000)).unwrap();
+    writer.write_all(&plain[..900]).unwrap();
+    assert!(matches!(writer.finish(), Err(EngineError::Io(_))));
+}

@@ -14,8 +14,8 @@ use indicatif::{ProgressBar, ProgressStyle};
 use openpresser::{
     compress_stream, decompress_stream, ArchiveInfo, ArchiveReader, CompressOptions, DecodeLimits,
 };
-use std::fs::File;
-use std::io::{BufReader, BufWriter};
+use std::fs::{File, OpenOptions};
+use std::io::{BufReader, BufWriter, Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use weissman::{compute_score, display_score};
@@ -125,11 +125,7 @@ fn read_input(path: &Path) -> Result<Vec<u8>> {
 // ── Compress ─────────────────────────────────────────────────────────────
 
 fn cmd_compress(input: &Path, output: &Path, block_kb: usize, depth: usize) -> Result<()> {
-    let source = File::open(input).with_context(|| format!("reading {}", input.display()))?;
-    let length = source
-        .metadata()
-        .with_context(|| format!("reading {}", input.display()))?
-        .len();
+    let (source, length) = open_with_length(input)?;
 
     let pb = progress_bar(length, "Compressing");
 
@@ -142,20 +138,13 @@ fn cmd_compress(input: &Path, output: &Path, block_kb: usize, depth: usize) -> R
 
     let start = Instant::now();
     // One block of the file is in memory at a time, whatever its length.
-    let result = File::create(output)
-        .with_context(|| format!("writing {}", output.display()))
-        .and_then(|target| {
-            compress_stream(
-                pb.wrap_read(BufReader::new(source)),
-                length,
-                BufWriter::new(target),
-                &opts,
-            )
+    let result = write_output(output, |target| {
+        compress_stream(pb.wrap_read(source), length, BufWriter::new(target), &opts)
             .context("compression failed")
-        });
+    });
     let elapsed = start.elapsed();
     pb.finish_and_clear();
-    let compressed = remove_on_failure(result, output)?;
+    let compressed = result?;
 
     let ratio = length as f64 / compressed as f64;
     let speed = (length as f64 / 1_048_576.0) / elapsed.as_secs_f64();
@@ -178,25 +167,21 @@ fn cmd_decompress(input: &Path, output: &Path) -> Result<()> {
     let pb = progress_bar(length, "Decompressing");
 
     let start = Instant::now();
-    let result = File::create(output)
-        .with_context(|| format!("writing {}", output.display()))
-        .and_then(|target| {
-            decompress_stream(
-                pb.wrap_read(BufReader::new(source)),
-                BufWriter::new(target),
-                &LIMITS,
-            )
-            .context("decompression failed")
-        });
+    let result = write_output(output, |target| {
+        decompress_stream(
+            pb.wrap_read(BufReader::new(source)),
+            BufWriter::new(target),
+            &LIMITS,
+        )
+        .context("decompression failed")
+    });
     let elapsed = start.elapsed();
     pb.finish_and_clear();
-    // A block is written out as soon as it is checked, so a bad block later
-    // in the archive leaves the ones before it in the file.
-    let info = remove_on_failure(result, output)?;
+    let info = result?;
 
     println!(
         "Decompressed {} → {} bytes  in {:.2?}",
-        length, info.original_size, elapsed
+        info.compressed_size, info.original_size, elapsed
     );
 
     Ok(())
@@ -288,13 +273,67 @@ fn print_info(path: &str, info: &ArchiveInfo) {
 
 // ── Helpers ───────────────────────────────────────────────────────────────
 
-/// A command that failed after its output file was made leaves no half
-/// written file behind.
-fn remove_on_failure<T>(result: Result<T>, output: &Path) -> Result<T> {
-    if result.is_err() {
-        let _ = std::fs::remove_file(output);
+/// The input of `compress`, and how long it is. An archive holds the
+/// length of its input in its header, so it must be known before the first
+/// byte is compressed.
+///
+/// An ordinary file says how long it is, and is then read one block at a
+/// time. Anything else (a pipe, `/dev/stdin`) does not, and is read whole
+/// first: that is the only way to learn its length.
+fn open_with_length(input: &Path) -> Result<(Box<dyn Read>, u64)> {
+    let reading = || format!("reading {}", input.display());
+    let mut source = File::open(input).with_context(reading)?;
+    let about = source.metadata().with_context(reading)?;
+    if about.is_file() {
+        return Ok((Box::new(BufReader::new(source)), about.len()));
     }
-    result
+    let mut all = Vec::new();
+    source.read_to_end(&mut all).with_context(reading)?;
+    let length = all.len() as u64;
+    Ok((Box::new(Cursor::new(all)), length))
+}
+
+/// Runs `work` with a file to write its result into, and puts that result
+/// at `output` only when `work` has succeeded.
+///
+/// The result is written to a new file beside `output` and given
+/// `output`'s name at the end. So a command that fails leaves `output` as
+/// it was, whether it was there before or not; and `compress a a` reads
+/// all of `a` before anything takes its place.
+///
+/// An `output` that is there and is not an ordinary file (a device, a
+/// pipe) is written to as it is, and is never replaced or removed.
+fn write_output<T>(output: &Path, work: impl FnOnce(File) -> Result<T>) -> Result<T> {
+    let writing = || format!("writing {}", output.display());
+
+    if std::fs::metadata(output).is_ok_and(|about| !about.is_file()) {
+        let target = OpenOptions::new()
+            .write(true)
+            .open(output)
+            .with_context(writing)?;
+        return work(target);
+    }
+
+    let mut name = std::ffi::OsString::from(".");
+    name.push(output.file_name().with_context(writing)?);
+    name.push(format!(".{}.part", std::process::id()));
+    let part = output.with_file_name(name);
+    // `create_new`: a file of that name that is somebody else's is not ours
+    // to write over, and nothing is removed below that this did not make.
+    let target = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&part)
+        .with_context(writing)?;
+
+    let done = work(target).and_then(|value| {
+        std::fs::rename(&part, output).with_context(writing)?;
+        Ok(value)
+    });
+    if done.is_err() {
+        let _ = std::fs::remove_file(&part);
+    }
+    done
 }
 
 fn progress_bar(len: u64, msg: &'static str) -> ProgressBar {

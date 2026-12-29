@@ -113,6 +113,12 @@ memory at a time, whatever its length: a 1 GiB file is compressed in under
 `compress` runs on one thread; `--no-parallel` is still accepted and changes
 nothing. `bench` and `score` read the file whole.
 
+`compress` and `decompress` write to a new file beside the output and give it
+the output's name when they are done, so a command that fails leaves what was
+there as it was. An input that is not an ordinary file, such as a pipe, is
+read whole before it is compressed: an archive holds the length of its input
+at its start.
+
 ## Library usage
 
 ```rust
@@ -159,6 +165,11 @@ assert_eq!(back, plain);
 
 These write and read the same archives as `compress` and `decompress`, byte
 for byte. `compress_stream` and `decompress_stream` do the loop for you.
+
+A reader takes its input to be the archive and nothing else, and reads to
+its end to make sure. For a connection that stays open or carries more after
+the archive, make it with `.stopping_at_its_end()`: it then reads exactly the
+archive's bytes.
 
 **Blocks**, for a caller with a framing of its own, such as a file transfer
 that sends one block and then the next:

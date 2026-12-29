@@ -96,6 +96,14 @@ pub struct ArchiveWriter<W: Write + Seek> {
     packed: Vec<u8>,
     encoder: Encoder,
     directory: Vec<BlockEntry>,
+    /// A write to `inner` failed. How much of a block went out is not
+    /// known, so nothing more can be written that a reader could find.
+    failed: bool,
+}
+
+/// What a writer answers once a write to its output has failed.
+fn writer_failed() -> io::Error {
+    io::Error::other("an earlier write of this archive failed")
 }
 
 impl<W: Write + Seek> ArchiveWriter<W> {
@@ -151,17 +159,26 @@ impl<W: Write + Seek> ArchiveWriter<W> {
             packed: Vec::new(),
             encoder: Encoder::new(options.max_depth),
             directory,
+            failed: false,
         })
     }
 
-    /// Compresses the block that was filled and writes it out.
+    /// Compresses the block that was filled and writes it out. After an
+    /// error the writer has failed for good.
     fn write_block(&mut self) -> io::Result<()> {
         self.encoder.pack_block(&self.block, &mut self.packed);
         let Ok(compressed_len) = u32::try_from(self.packed.len()) else {
             // A block close to 4 GiB of data that does not compress.
+            self.failed = true;
             return Err(as_io(EngineError::InvalidOptions));
         };
-        self.inner.write_all(&self.packed)?;
+        if let Err(error) = self.inner.write_all(&self.packed) {
+            // Part of the block may be in the output. Writing it again, or
+            // the next one after it, would put blocks where the directory
+            // does not say they are.
+            self.failed = true;
+            return Err(error);
+        }
         self.directory.push(BlockEntry {
             compressed_len,
             uncompressed_len: self.block.len() as u32,
@@ -175,8 +192,12 @@ impl<W: Write + Seek> ArchiveWriter<W> {
     /// standing at the end of the archive.
     ///
     /// [`EngineError::LengthMismatch`] if fewer bytes were written than the
-    /// length given at the start.
+    /// length given at the start. An error too if an earlier write to the
+    /// output failed: what is in the output then is not an archive.
     pub fn finish(mut self) -> Result<W, EngineError> {
+        if self.failed {
+            return Err(EngineError::Io(writer_failed()));
+        }
         if self.taken != self.original_size {
             return Err(EngineError::LengthMismatch);
         }
@@ -219,6 +240,9 @@ impl<W: Write + Seek> Write for ArchiveWriter<W> {
     /// Takes bytes of the input. More bytes than the length given at the
     /// start is an error of kind `InvalidInput`.
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.failed {
+            return Err(writer_failed());
+        }
         if buf.is_empty() {
             return Ok(0);
         }
@@ -313,6 +337,8 @@ pub struct ArchiveReader<R: Read> {
     /// Whether the end of the archive was reached and nothing came after.
     ended: bool,
     failed: bool,
+    /// Whether the input is to be left alone after the last block.
+    stop_at_end: bool,
 }
 
 /// Fills `buf` from `input`. The input ending first is
@@ -373,7 +399,29 @@ impl<R: Read> ArchiveReader<R> {
             given: 0,
             ended: false,
             failed: false,
+            stop_at_end: false,
         })
+    }
+
+    /// For an input that goes on after the archive, or stays open: a
+    /// connection that carries more than this archive, or one the sender
+    /// does not close.
+    ///
+    /// By default a reader takes its input to be the archive and nothing
+    /// else, as [`decompress`](crate::decompress) takes a slice: after the
+    /// last block it reads once more, and anything but the end of the input
+    /// is [`EngineError::TrailingData`]. On an input that stays open that
+    /// read waits for ever, and on one that carries more it eats a byte of
+    /// what comes next.
+    ///
+    /// A reader made with this reads exactly the bytes the directory gives
+    /// the archive and not one more. [`into_inner`](Self::into_inner) then
+    /// gives the input back standing right behind the archive. Give the
+    /// reader the input itself for that, not a `BufReader` around it, which
+    /// reads ahead.
+    pub fn stopping_at_its_end(mut self) -> Self {
+        self.stop_at_end = true;
+        self
     }
 
     /// What the header and the directory say about the archive. Known
@@ -445,7 +493,9 @@ impl<R: Read> ArchiveReader<R> {
             }
             if self.next == self.directory.len() {
                 if !self.ended {
-                    self.check_end()?;
+                    if !self.stop_at_end {
+                        self.check_end()?;
+                    }
                     self.ended = true;
                 }
                 return Ok(0);
@@ -475,6 +525,11 @@ impl<R: Read> Read for ArchiveReader<R> {
 
 /// Reads an archive from `input` and writes its plain bytes to `output`,
 /// one block at a time. Returns what the archive's header says.
+///
+/// `input` must end where the archive ends: this reads on until it does,
+/// and anything after the archive is [`EngineError::TrailingData`]. For an
+/// input that stays open or carries more, use an [`ArchiveReader`] made
+/// with [`stopping_at_its_end`](ArchiveReader::stopping_at_its_end).
 ///
 /// Bytes of the blocks that came before a bad one have been written to
 /// `output` by the time the error is returned: a caller that must not keep
