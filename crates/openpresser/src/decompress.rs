@@ -1,7 +1,7 @@
 //! Top-level decompress() entry point, and the limits a caller sets.
 
 use crate::{
-    block::decompress_block,
+    codec::{BlockKind, Decoder},
     format::{crc32, read_header, BlockEntry, PpmoHeader},
     EngineError,
 };
@@ -126,10 +126,17 @@ pub(crate) fn for_each_block(
     let (header, directory, mut data_offset) = read_header(input)?;
     limits.check(&header, &directory)?;
 
+    let mut decoder = Decoder::new();
+    let mut raw = Vec::new();
     for entry in &directory {
         // `read_header` has checked that the blocks fill the input exactly.
         let end = data_offset + entry.compressed_len as usize;
-        let raw = decompress_block(&input[data_offset..end], entry.uncompressed_len as usize)?;
+        decoder.decompress_block(
+            BlockKind::Packed,
+            &input[data_offset..end],
+            entry.uncompressed_len as usize,
+            &mut raw,
+        )?;
         if crc32(&raw) != entry.crc32 {
             return Err(EngineError::ChecksumMismatch);
         }

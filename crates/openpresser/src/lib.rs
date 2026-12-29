@@ -29,6 +29,7 @@
 #![forbid(unsafe_code)]
 
 pub mod block;
+pub mod codec;
 pub mod compress;
 pub mod decompress;
 pub mod format;
@@ -37,6 +38,7 @@ pub mod info;
 pub mod lz;
 pub(crate) mod middle_out;
 
+pub use codec::{BlockKind, Decoder, Encoder};
 pub use compress::{compress, CompressOptions};
 pub use decompress::{decompress, decompress_with_limits, DecodeLimits};
 pub use info::{inspect, verify, verify_with_limits, ArchiveInfo};

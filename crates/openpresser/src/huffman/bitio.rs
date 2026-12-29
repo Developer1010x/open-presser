@@ -28,6 +28,16 @@ impl BitWriter {
         }
     }
 
+    /// A writer that adds its bytes to the end of `buf`, in the memory `buf`
+    /// already has. [`finish`](Self::finish) hands the buffer back.
+    pub(super) fn appending_to(buf: Vec<u8>) -> Self {
+        BitWriter {
+            buf,
+            acc: 0,
+            bits: 0,
+        }
+    }
+
     /// Write `len` bits from `code` (MSB-first, code stored in low bits).
     pub fn write_bits(&mut self, code: u32, len: u8) {
         if len == 0 {
