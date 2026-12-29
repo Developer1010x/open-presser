@@ -56,7 +56,7 @@ fn there_and_back_leaves_only_the_files_asked_for() {
 
     assert!(std::fs::read(&back).unwrap() == text());
     assert!(std::fs::metadata(&packed).unwrap().len() < text().len() as u64);
-    // No file with a made-up name is left behind.
+    // Nothing but the files that were asked for.
     assert_eq!(names(&folder), ["a.ppmo", "a.txt", "b.txt"]);
 }
 
@@ -150,12 +150,10 @@ fn a_failed_command_leaves_what_was_there() {
     assert_eq!(names(&folder), ["a.txt", "bad.ppmo", "kept"]);
 }
 
-/// A file that is read-only is refused, as writing into it would be, and
-/// is left as it was. Replacing it with a new file would get around what
-/// its owner set.
+/// A file this user may not write is not written, and is left as it was.
 #[cfg(unix)]
 #[test]
-fn a_read_only_output_is_refused_and_kept() {
+fn an_output_that_may_not_be_written_is_kept() {
     use std::os::unix::fs::PermissionsExt;
 
     let folder = folder("read-only");
@@ -163,6 +161,10 @@ fn a_read_only_output_is_refused_and_kept() {
     std::fs::write(&plain, text()).unwrap();
     std::fs::write(&kept, b"I was here first").unwrap();
     std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o444)).unwrap();
+    if std::fs::OpenOptions::new().write(true).open(&kept).is_ok() {
+        // Run by a user the mode does not hold back (root): nothing to see.
+        return;
+    }
 
     let done = run(&["compress".as_ref(), plain.as_ref(), kept.as_ref()]);
     assert!(!done.status.success());
@@ -170,11 +172,11 @@ fn a_read_only_output_is_refused_and_kept() {
     assert_eq!(names(&folder), ["a.txt", "kept.ppmo"]);
 }
 
-/// A file that is replaced keeps its permissions: one that only its owner
+/// The output is written into, not replaced: a file that only its owner
 /// could read is not readable by everybody afterwards.
 #[cfg(unix)]
 #[test]
-fn a_replaced_file_keeps_its_permissions() {
+fn an_output_that_was_there_keeps_its_permissions() {
     use std::os::unix::fs::PermissionsExt;
 
     let folder = folder("mode");
@@ -233,7 +235,20 @@ fn an_output_that_is_a_link_is_written_through() {
         .is_symlink());
     assert!(std::fs::read(&real).unwrap() == text());
 
-    // A link to a file that is not there yet: the file is made.
+    // A damaged archive through a link to a file that is not there yet:
+    // the file is not made.
+    let bad = folder.join("bad.ppmo");
+    let mut bytes = std::fs::read(&packed).unwrap();
+    *bytes.last_mut().unwrap() ^= 0xFF;
+    std::fs::write(&bad, &bytes).unwrap();
+    assert!(
+        !run(&["decompress".as_ref(), bad.as_ref(), nowhere.as_ref()])
+            .status
+            .success()
+    );
+    assert_eq!(names(&inner), ["real.txt"]);
+
+    // A good one: the file is made.
     assert!(
         run(&["decompress".as_ref(), packed.as_ref(), nowhere.as_ref()])
             .status
@@ -247,9 +262,40 @@ fn an_output_that_is_a_link_is_written_through() {
 
     assert_eq!(
         names(&folder),
-        ["a.ppmo", "a.txt", "inner", "link", "nowhere"]
+        ["a.ppmo", "a.txt", "bad.ppmo", "inner", "link", "nowhere"]
     );
     assert_eq!(names(&inner), ["made.txt", "real.txt"]);
+
+    // The input reached through a link to the output is the same file too.
+    let again = folder.join("again");
+    std::os::unix::fs::symlink(&real, &again).unwrap();
+    assert!(run(&["compress".as_ref(), again.as_ref(), real.as_ref()])
+        .status
+        .success());
+    assert!(run(&["decompress".as_ref(), real.as_ref(), again.as_ref()])
+        .status
+        .success());
+    assert!(std::fs::read(&real).unwrap() == text());
+}
+
+/// Two names of one file (hard links): the same file, by either name.
+#[cfg(unix)]
+#[test]
+fn two_names_of_one_file_are_the_same_file() {
+    let folder = folder("two-names");
+    let (one, other) = (folder.join("one"), folder.join("other"));
+    std::fs::write(&one, text()).unwrap();
+    std::fs::hard_link(&one, &other).unwrap();
+
+    assert!(run(&["compress".as_ref(), one.as_ref(), other.as_ref()])
+        .status
+        .success());
+    let packed = std::fs::read(&one).unwrap();
+    assert!(packed.starts_with(b"PPMO") && packed == std::fs::read(&other).unwrap());
+    assert!(run(&["decompress".as_ref(), other.as_ref(), one.as_ref()])
+        .status
+        .success());
+    assert!(std::fs::read(&other).unwrap() == text());
 }
 
 /// An input that does not say how long it is: read whole, then compressed.

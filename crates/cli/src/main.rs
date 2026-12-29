@@ -14,8 +14,8 @@ use indicatif::{ProgressBar, ProgressStyle};
 use openpresser::{
     compress_stream, decompress_stream, ArchiveInfo, ArchiveReader, CompressOptions, DecodeLimits,
 };
-use std::fs::{File, OpenOptions};
-use std::io::{BufReader, BufWriter, Cursor, Read};
+use std::fs::File;
+use std::io::{BufReader, BufWriter, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use weissman::{compute_score, display_score};
@@ -125,26 +125,46 @@ fn read_input(path: &Path) -> Result<Vec<u8>> {
 // ── Compress ─────────────────────────────────────────────────────────────
 
 fn cmd_compress(input: &Path, output: &Path, block_kb: usize, depth: usize) -> Result<()> {
-    let (source, length) = open_with_length(input)?;
-
-    let pb = progress_bar(length, "Compressing");
-
     let opts = CompressOptions {
         // A size that does not fit is given as it is; the library refuses it.
         block_size: block_kb.saturating_mul(1024),
         max_depth: depth,
         parallel: false,
     };
+    // Asked before the output is opened, which empties it: options the
+    // library refuses must not cost the file that is there.
+    openpresser::compress(&[], &opts).context("compression failed")?;
 
+    let source = Source::open(input, output)?;
+    let length = source.len();
+    let pb = progress_bar(length, "Compressing");
     let start = Instant::now();
-    // One block of the file is in memory at a time, whatever its length.
-    let result = write_output(output, |target| {
-        compress_stream(pb.wrap_read(source), length, BufWriter::new(target), &opts)
-            .context("compression failed")
-    });
+
+    let writing = || format!("writing {}", output.display());
+    let compressed = if is_ordinary_or_new(output) {
+        // One block of the file is in memory at a time, whatever its length.
+        let target = File::create(output).with_context(writing)?;
+        compress_stream(
+            pb.wrap_read(source.reader()?),
+            length,
+            BufWriter::new(target),
+            &opts,
+        )
+        .context("compression failed")?
+    } else {
+        // A pipe or a device cannot go back to fill in the directory, which
+        // stands in front of the blocks: the archive is made in memory and
+        // written out whole.
+        let mut archive = Cursor::new(Vec::new());
+        let compressed =
+            compress_stream(pb.wrap_read(source.reader()?), length, &mut archive, &opts)
+                .context("compression failed")?;
+        let mut target = File::create(output).with_context(writing)?;
+        target.write_all(archive.get_ref()).with_context(writing)?;
+        compressed
+    };
     let elapsed = start.elapsed();
     pb.finish_and_clear();
-    let compressed = result?;
 
     let ratio = length as f64 / compressed as f64;
     let speed = (length as f64 / 1_048_576.0) / elapsed.as_secs_f64();
@@ -158,26 +178,26 @@ fn cmd_compress(input: &Path, output: &Path, block_kb: usize, depth: usize) -> R
 }
 
 fn cmd_decompress(input: &Path, output: &Path) -> Result<()> {
-    let source = File::open(input).with_context(|| format!("reading {}", input.display()))?;
-    let length = source
-        .metadata()
-        .with_context(|| format!("reading {}", input.display()))?
-        .len();
-
-    let pb = progress_bar(length, "Decompressing");
-
+    let source = Source::open(input, output)?;
+    let pb = progress_bar(source.len(), "Decompressing");
     let start = Instant::now();
-    let result = write_output(output, |target| {
-        decompress_stream(
-            pb.wrap_read(BufReader::new(source)),
-            BufWriter::new(target),
-            &LIMITS,
-        )
-        .context("decompression failed")
-    });
+
+    // The archive is read twice. The first time every block is decoded and
+    // checked and nothing is written; only an archive that passes is then
+    // decoded into the output. Opening the output empties it, so this is
+    // what lets a damaged archive leave the file that is there as it was.
+    decompress_stream(source.reader()?, std::io::sink(), &LIMITS)
+        .context("decompression failed")?;
+
+    let target = File::create(output).with_context(|| format!("writing {}", output.display()))?;
+    let info = decompress_stream(
+        pb.wrap_read(source.reader()?),
+        BufWriter::new(target),
+        &LIMITS,
+    )
+    .context("decompression failed")?;
     let elapsed = start.elapsed();
     pb.finish_and_clear();
-    let info = result?;
 
     println!(
         "Decompressed {} → {} bytes  in {:.2?}",
@@ -273,113 +293,80 @@ fn print_info(path: &str, info: &ArchiveInfo) {
 
 // ── Helpers ───────────────────────────────────────────────────────────────
 
-/// The input of `compress`, and how long it is. An archive holds the
-/// length of its input in its header, so it must be known before the first
-/// byte is compressed.
+/// The input of `compress` or `decompress`: something that can be read
+/// from its start more than once, and says how long it is.
 ///
-/// An ordinary file says how long it is, and is then read one block at a
-/// time. Anything else (a pipe, `/dev/stdin`) does not, and is read whole
-/// first: that is the only way to learn its length.
-fn open_with_length(input: &Path) -> Result<(Box<dyn Read>, u64)> {
-    let reading = || format!("reading {}", input.display());
-    let mut source = File::open(input).with_context(reading)?;
-    let about = source.metadata().with_context(reading)?;
-    if about.is_file() {
-        return Ok((Box::new(BufReader::new(source)), about.len()));
-    }
-    let mut all = Vec::new();
-    source.read_to_end(&mut all).with_context(reading)?;
-    let length = all.len() as u64;
-    Ok((Box::new(Cursor::new(all)), length))
+/// An ordinary file is read from the disk, one block in memory at a time.
+/// Two kinds of input are read whole into memory first, as every input was
+/// before the tool worked in streams:
+///
+/// - one that is not an ordinary file (a pipe, `/dev/stdin`): it can be
+///   read only once, and does not say how long it is, which an archive
+///   holds in its header;
+/// - one that is the same file as the output: opening the output empties
+///   it.
+enum Source {
+    File(PathBuf, u64),
+    Memory(Vec<u8>),
 }
 
-/// Runs `work` with a file to write its result into, and puts that result
-/// at `output` only when `work` has succeeded.
-///
-/// The result is written to a new file in the folder of `output` and given
-/// `output`'s name at the end. So a command that fails leaves `output` as
-/// it was, whether it was there before or not; and `compress a a` reads
-/// all of `a` before anything takes its place.
-///
-/// What follows from writing a new file and not into the old one:
-///
-/// - The folder must allow new files, not only the file itself.
-/// - A file that was there keeps its permissions, which are copied to the
-///   new one. It does not keep its owner, nor its other names if it had
-///   more than one (hard links): those go on naming the old content.
-/// - A file that is read-only is refused, as writing into it would be.
-/// - `output` given as a symbolic link stays a link: the file it leads to
-///   is the one replaced.
-///
-/// An `output` that is there and is not an ordinary file (a device, a
-/// pipe) is written to as it is, and is never replaced or removed.
-fn write_output<T>(output: &Path, work: impl FnOnce(File) -> Result<T>) -> Result<T> {
-    let writing = || format!("writing {}", output.display());
-
-    // What is at `output` now, following a link to where it leads.
-    let there = match std::fs::metadata(output) {
-        Ok(about) => Some(about),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error).with_context(writing),
-    };
-    let in_place = match &there {
-        // A device or a pipe.
-        Some(about) => !about.is_file(),
-        // Nothing there, but a link by that name that leads nowhere yet:
-        // writing through it makes the file it names.
-        None => std::fs::symlink_metadata(output).is_ok(),
-    };
-    if in_place {
-        let target = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(output)
-            .with_context(writing)?;
-        return work(target);
-    }
-    if there
-        .as_ref()
-        .is_some_and(|about| about.permissions().readonly())
-    {
-        anyhow::bail!("writing {}: the file is read-only", output.display());
-    }
-
-    // The file to replace: where a link leads, not the link.
-    let place = match &there {
-        Some(_) => std::fs::canonicalize(output).with_context(writing)?,
-        None => output.to_path_buf(),
-    };
-    // A short name of its own, so that a long file name does not make it
-    // too long, in the same folder, so that the rename cannot cross disks.
-    let part = place.with_file_name(format!(".openpresser-{}.part", std::process::id()));
-    let through = || {
-        format!(
-            "writing {} (through a new file, {})",
-            output.display(),
-            part.display()
-        )
-    };
-    // `create_new`: a file of that name that is somebody else's is not ours
-    // to write over, and nothing is removed below that this did not make.
-    let target = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&part)
-        .with_context(through)?;
-
-    let done = (|| {
-        if let Some(about) = &there {
-            std::fs::set_permissions(&part, about.permissions()).with_context(through)?;
+impl Source {
+    fn open(input: &Path, output: &Path) -> Result<Self> {
+        let reading = || format!("reading {}", input.display());
+        let mut file = File::open(input).with_context(reading)?;
+        let about = file.metadata().with_context(reading)?;
+        if about.is_file() && !same_file(input, output) {
+            return Ok(Source::File(input.to_path_buf(), about.len()));
         }
-        let value = work(target)?;
-        std::fs::rename(&part, &place).with_context(through)?;
-        Ok(value)
-    })();
-    if done.is_err() {
-        let _ = std::fs::remove_file(&part);
+        let mut all = Vec::new();
+        file.read_to_end(&mut all).with_context(reading)?;
+        Ok(Source::Memory(all))
     }
-    done
+
+    fn len(&self) -> u64 {
+        match self {
+            Source::File(_, length) => *length,
+            Source::Memory(all) => all.len() as u64,
+        }
+    }
+
+    /// The input from its start.
+    fn reader(&self) -> Result<Box<dyn Read + '_>> {
+        Ok(match self {
+            Source::File(path, _) => Box::new(BufReader::new(
+                File::open(path).with_context(|| format!("reading {}", path.display()))?,
+            )),
+            Source::Memory(all) => Box::new(&all[..]),
+        })
+    }
+}
+
+/// Whether the two paths name one file: by different spellings, through a
+/// link, or as two names of the same file.
+fn same_file(one: &Path, other: &Path) -> bool {
+    let (Ok(a), Ok(b)) = (std::fs::metadata(one), std::fs::metadata(other)) else {
+        // One of them is not there, so they are not the same.
+        return false;
+    };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        a.dev() == b.dev() && a.ino() == b.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (a, b);
+        match (std::fs::canonicalize(one), std::fs::canonicalize(other)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+/// Whether `output` is an ordinary file or not there yet, and so can be
+/// written to with going back in it. False for a pipe or a device.
+fn is_ordinary_or_new(output: &Path) -> bool {
+    std::fs::metadata(output).map_or(true, |about| about.is_file())
 }
 
 fn progress_bar(len: u64, msg: &'static str) -> ProgressBar {

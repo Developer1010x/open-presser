@@ -113,12 +113,14 @@ memory at a time, whatever its length: a 1 GiB file is compressed in under
 `compress` runs on one thread; `--no-parallel` is still accepted and changes
 nothing. `bench` and `score` read the file whole.
 
-`compress` and `decompress` write to a new file beside the output and give it
-the output's name when they are done, so a command that fails leaves what was
-there as it was. A file that is replaced keeps its permissions; the folder
-must allow new files; a read-only file is refused; a link stays a link. An input that is not an ordinary file, such as a pipe, is
-read whole before it is compressed: an archive holds the length of its input
-at its start.
+`decompress` reads its archive twice: every block is decoded and checked
+before the output is opened, so a damaged archive leaves a file that was there
+as it was. Three inputs and outputs cannot be handled a block at a time and
+are held in memory whole, as everything was before: an input that is not an
+ordinary file, such as a pipe (it can be read once, and an archive holds its
+length at its start); an input that is the same file as the output; and, for
+`compress`, an output that is a pipe or a device (the directory of an archive
+stands in front of its blocks and is filled in at the end).
 
 ## Library usage
 
