@@ -12,9 +12,10 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressStyle};
 use openpresser::{
-    compress, decompress_with_limits, inspect, verify_with_limits, ArchiveInfo, CompressOptions,
-    DecodeLimits,
+    compress_stream, decompress_stream, ArchiveInfo, ArchiveReader, CompressOptions, DecodeLimits,
 };
+use std::fs::File;
+use std::io::{BufReader, BufWriter};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use weissman::{compute_score, display_score};
@@ -50,7 +51,9 @@ enum Commands {
         /// Hash chain search depth
         #[arg(long = "depth", default_value_t = 32)]
         depth: usize,
-        /// Disable parallel block compression
+        /// Kept for old scripts; it changes nothing now. A file is
+        /// compressed one block at a time, on one thread, so that it is
+        /// never held in memory whole
         #[arg(long = "no-parallel")]
         no_parallel: bool,
     },
@@ -102,7 +105,10 @@ fn main() -> Result<()> {
             block_kb,
             depth,
             no_parallel,
-        } => cmd_compress(&input, &output, block_kb, depth, !no_parallel),
+        } => {
+            let _ = no_parallel;
+            cmd_compress(&input, &output, block_kb, depth)
+        }
         Commands::Decompress { input, output } => cmd_decompress(&input, &output),
         Commands::Bench { input, iters } => cmd_bench(&input, iters),
         Commands::Score { input } => cmd_score(&input),
@@ -118,73 +124,83 @@ fn read_input(path: &Path) -> Result<Vec<u8>> {
 
 // ── Compress ─────────────────────────────────────────────────────────────
 
-fn cmd_compress(
-    input: &Path,
-    output: &Path,
-    block_kb: usize,
-    depth: usize,
-    parallel: bool,
-) -> Result<()> {
-    let data = read_input(input)?;
+fn cmd_compress(input: &Path, output: &Path, block_kb: usize, depth: usize) -> Result<()> {
+    let source = File::open(input).with_context(|| format!("reading {}", input.display()))?;
+    let length = source
+        .metadata()
+        .with_context(|| format!("reading {}", input.display()))?
+        .len();
 
-    let pb = progress_bar(data.len() as u64, "Compressing");
+    let pb = progress_bar(length, "Compressing");
 
     let opts = CompressOptions {
-        // A size that does not fit is given as it is; `compress` refuses it.
+        // A size that does not fit is given as it is; the library refuses it.
         block_size: block_kb.saturating_mul(1024),
         max_depth: depth,
-        parallel,
+        parallel: false,
     };
 
     let start = Instant::now();
-    let compressed = compress(&data, &opts).context("compression failed")?;
+    // One block of the file is in memory at a time, whatever its length.
+    let result = File::create(output)
+        .with_context(|| format!("writing {}", output.display()))
+        .and_then(|target| {
+            compress_stream(
+                pb.wrap_read(BufReader::new(source)),
+                length,
+                BufWriter::new(target),
+                &opts,
+            )
+            .context("compression failed")
+        });
     let elapsed = start.elapsed();
-
     pb.finish_and_clear();
+    let compressed = remove_on_failure(result, output)?;
 
-    std::fs::write(output, &compressed).with_context(|| format!("writing {}", output.display()))?;
-
-    let ratio = data.len() as f64 / compressed.len() as f64;
-    let speed = (data.len() as f64 / 1_048_576.0) / elapsed.as_secs_f64();
+    let ratio = length as f64 / compressed as f64;
+    let speed = (length as f64 / 1_048_576.0) / elapsed.as_secs_f64();
 
     println!(
         "Compressed {} → {} bytes  ({:.4}×)  in {:.2?}  [{:.2} MB/s]",
-        data.len(),
-        compressed.len(),
-        ratio,
-        elapsed,
-        speed
+        length, compressed, ratio, elapsed, speed
     );
 
     Ok(())
 }
 
-// ── Decompress ───────────────────────────────────────────────────────────
-
 fn cmd_decompress(input: &Path, output: &Path) -> Result<()> {
-    let data = read_input(input)?;
+    let source = File::open(input).with_context(|| format!("reading {}", input.display()))?;
+    let length = source
+        .metadata()
+        .with_context(|| format!("reading {}", input.display()))?
+        .len();
 
-    let pb = progress_bar(data.len() as u64, "Decompressing");
+    let pb = progress_bar(length, "Decompressing");
 
     let start = Instant::now();
-    let original = decompress_with_limits(&data, &LIMITS).context("decompression failed")?;
+    let result = File::create(output)
+        .with_context(|| format!("writing {}", output.display()))
+        .and_then(|target| {
+            decompress_stream(
+                pb.wrap_read(BufReader::new(source)),
+                BufWriter::new(target),
+                &LIMITS,
+            )
+            .context("decompression failed")
+        });
     let elapsed = start.elapsed();
-
     pb.finish_and_clear();
-
-    std::fs::write(output, &original).with_context(|| format!("writing {}", output.display()))?;
+    // A block is written out as soon as it is checked, so a bad block later
+    // in the archive leaves the ones before it in the file.
+    let info = remove_on_failure(result, output)?;
 
     println!(
         "Decompressed {} → {} bytes  in {:.2?}",
-        data.len(),
-        original.len(),
-        elapsed
+        length, info.original_size, elapsed
     );
 
     Ok(())
 }
-
-// ── Bench ────────────────────────────────────────────────────────────────
 
 fn cmd_bench(input: &Path, iters: usize) -> Result<()> {
     let data = read_input(input)?;
@@ -218,20 +234,35 @@ fn cmd_score(input: &Path) -> Result<()> {
 // ── Info ─────────────────────────────────────────────────────────────────
 
 fn cmd_info(input: &Path) -> Result<()> {
-    let data = read_input(input)?;
+    let source = File::open(input).with_context(|| format!("reading {}", input.display()))?;
+    let length = source
+        .metadata()
+        .with_context(|| format!("reading {}", input.display()))?
+        .len();
 
-    let info = inspect(&data).context("not a valid PPMO archive")?;
+    // The header and the directory are read, and no block.
+    let reader = ArchiveReader::with_limits(BufReader::new(source), &LIMITS)
+        .context("not a valid PPMO archive")?;
+    let info = reader.info();
+    // The directory says how long the archive is; the file must be that long.
+    if info.compressed_size != length {
+        anyhow::bail!(
+            "not a valid PPMO archive: its directory describes {} bytes, and the file has {}",
+            info.compressed_size,
+            length
+        );
+    }
 
     print_info(&input.display().to_string(), &info);
     Ok(())
 }
 
-// ── Verify ───────────────────────────────────────────────────────────────
-
 fn cmd_verify(input: &Path) -> Result<()> {
-    let data = read_input(input)?;
+    let source = File::open(input).with_context(|| format!("reading {}", input.display()))?;
 
-    let info = verify_with_limits(&data, &LIMITS).context("integrity check failed")?;
+    // Every block is decoded and checked, and nothing is kept of it.
+    let info = decompress_stream(BufReader::new(source), std::io::sink(), &LIMITS)
+        .context("integrity check failed")?;
     print_info(&input.display().to_string(), &info);
     println!(
         "OK: archive is intact ({} block(s) verified)",
@@ -256,6 +287,15 @@ fn print_info(path: &str, info: &ArchiveInfo) {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────
+
+/// A command that failed after its output file was made leaves no half
+/// written file behind.
+fn remove_on_failure<T>(result: Result<T>, output: &Path) -> Result<T> {
+    if result.is_err() {
+        let _ = std::fs::remove_file(output);
+    }
+    result
+}
 
 fn progress_bar(len: u64, msg: &'static str) -> ProgressBar {
     let pb = ProgressBar::new(len);
