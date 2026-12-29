@@ -6,7 +6,9 @@
 //! Symbol space:
 //! * `0..=255` — literal byte.
 //! * `260..=514` — match of length `symbol - 256` (so lengths `MIN_MATCH..=MAX_MATCH`,
-//!   i.e. 4..=258). Followed in the bitstream by a raw 16-bit little-endian distance.
+//!   i.e. 4..=258). Followed in the bitstream by a raw 16-bit distance, written
+//!   most-significant bit first like every other field (bit 15 of the distance
+//!   first, bit 0 last — not little-endian byte order).
 //! * `515` — end-of-block (`EOB`), chosen so it sits one above every match symbol.
 //!
 //! Code lengths are clamped to 15 bits by the Package-Merge algorithm, and the
@@ -321,7 +323,7 @@ pub fn encode_tokens(tokens: &[Token]) -> (HuffmanTable, Vec<u8>) {
                 let sym = (256 + *length as usize) as u16;
                 let (code, len) = table.encode_symbol(sym);
                 bw.write_bits(code, len);
-                // Distance: raw 16-bit (MAX_DIST = 32768 needs 16 bits)
+                // Distance: raw 16 bits, MSB first (MAX_DIST = 32768 needs 16 bits).
                 bw.write_bits(*distance as u32, 16);
             }
         }
@@ -369,6 +371,12 @@ pub fn decode_tokens(
         if tokens.len() >= max_tokens {
             return Err(EngineError::LengthMismatch);
         }
+        // Grow fallibly: `max_tokens` can be as large as `usize::MAX` when a
+        // caller sets no limits, and a hostile stream must not push the
+        // process into an aborting allocation.
+        tokens
+            .try_reserve(1)
+            .map_err(|_| EngineError::LimitExceeded)?;
         if sym < 256 {
             tokens.push(Token::Literal(sym as u8));
         } else {
