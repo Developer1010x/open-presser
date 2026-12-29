@@ -20,6 +20,7 @@ fn an_archive_over_the_total_limit_is_refused_before_any_block_is_decoded() {
     let limits = DecodeLimits {
         max_block_bytes: 65536,
         max_total_bytes: 99_999,
+        max_blocks: u32::MAX,
     };
     assert!(matches!(
         decompress_with_limits(&archive, &limits),
@@ -46,6 +47,7 @@ fn a_block_over_the_block_limit_is_refused() {
     let limits = DecodeLimits {
         max_block_bytes: 8191,
         max_total_bytes: u64::MAX,
+        max_blocks: u32::MAX,
     };
     assert!(matches!(
         decompress_with_limits(&archive, &limits),

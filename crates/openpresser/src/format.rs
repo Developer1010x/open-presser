@@ -115,15 +115,51 @@ pub fn write_header(hdr: &PpmoHeader, directory: &[BlockEntry]) -> Vec<u8> {
 /// - the block size is not zero;
 /// - every block but the last is exactly one block size long, and the last
 ///   is between one byte and one block size;
+/// - no block is stored in more bytes than a block of its length can take;
 /// - the block lengths add up to the original size;
 /// - the directory and the blocks fill `data` exactly, with nothing after.
 ///
 /// Nothing is allocated on the word of the input alone: the directory is
 /// read only after `data` is known to be long enough to hold it.
 pub fn read_header(data: &[u8]) -> Result<(PpmoHeader, Vec<BlockEntry>, usize), EngineError> {
-    let Some(base) = data.get(..HEADER_BASE_LEN) else {
+    let Some(base) = data.first_chunk::<HEADER_BASE_LEN>() else {
         return Err(EngineError::Truncated);
     };
+    let header = parse_base(base)?;
+
+    // The directory must be inside the input before any of it is read.
+    let dir_len = (header.block_count as usize)
+        .checked_mul(DIR_ENTRY_LEN)
+        .ok_or(EngineError::Truncated)?;
+    let dir_end = HEADER_BASE_LEN
+        .checked_add(dir_len)
+        .ok_or(EngineError::Truncated)?;
+    let Some(dir_bytes) = data.get(HEADER_BASE_LEN..dir_end) else {
+        return Err(EngineError::Truncated);
+    };
+
+    let mut directory = Vec::with_capacity(header.block_count as usize);
+    let mut check = DirectoryCheck::new(&header);
+    for entry in dir_bytes.as_chunks::<{ DIR_ENTRY_LEN }>().0 {
+        directory.push(check.entry(entry)?);
+    }
+    let packed_total = check.finish()?;
+
+    let blocks_len = (data.len() - dir_end) as u64;
+    if packed_total > blocks_len {
+        return Err(EngineError::Truncated);
+    }
+    if packed_total < blocks_len {
+        return Err(EngineError::TrailingData);
+    }
+
+    Ok((header, directory, dir_end))
+}
+
+/// The first 26 bytes of an archive: magic, version, the four header
+/// fields, and their checksum. The block size is not zero in what comes
+/// back.
+pub(crate) fn parse_base(base: &[u8; HEADER_BASE_LEN]) -> Result<PpmoHeader, EngineError> {
     if &base[0..4] != MAGIC {
         return Err(EngineError::BadMagic);
     }
@@ -144,72 +180,82 @@ pub fn read_header(data: &[u8]) -> Result<(PpmoHeader, Vec<BlockEntry>, usize), 
     if block_size == 0 {
         return Err(EngineError::InvalidHeader);
     }
+    Ok(PpmoHeader {
+        flags,
+        block_count,
+        original_size,
+        block_size,
+    })
+}
 
-    // The directory must be inside the input before any of it is read.
-    let dir_len = (block_count as usize)
-        .checked_mul(DIR_ENTRY_LEN)
-        .ok_or(EngineError::Truncated)?;
-    let dir_end = HEADER_BASE_LEN
-        .checked_add(dir_len)
-        .ok_or(EngineError::Truncated)?;
-    let Some(dir_bytes) = data.get(HEADER_BASE_LEN..dir_end) else {
-        return Err(EngineError::Truncated);
-    };
+/// The most bytes the stored form of a block of `plain_len` bytes can have:
+/// the two numbers in front, the largest code table, 31 bits for each token
+/// (there are at most as many tokens as bytes), and the end code. An entry
+/// that claims more cannot be a block, and need not be read to find out.
+pub(crate) fn largest_packed_len(plain_len: u32) -> u64 {
+    8 + 2 + 516 * 3 + 4 * u64::from(plain_len) + 2
+}
 
-    let mut directory = Vec::with_capacity(block_count as usize);
-    let mut plain_total: u64 = 0;
-    let mut packed_total: u64 = 0;
-    for (index, entry) in dir_bytes
-        .as_chunks::<{ DIR_ENTRY_LEN }>()
-        .0
-        .iter()
-        .enumerate()
-    {
-        let compressed_len = le_u32(&entry[0..4]);
-        let uncompressed_len = le_u32(&entry[4..8]);
-        let block_crc = le_u32(&entry[8..12]);
+/// Checks the entries of a block directory one after another against the
+/// header, as they are read: from a slice, or from a stream that has not
+/// been read to its end.
+pub(crate) struct DirectoryCheck {
+    block_count: u32,
+    block_size: u32,
+    original_size: u64,
+    seen: u32,
+    plain_total: u64,
+    packed_total: u64,
+}
 
-        let is_last = index + 1 == block_count as usize;
+impl DirectoryCheck {
+    pub(crate) fn new(header: &PpmoHeader) -> Self {
+        Self {
+            block_count: header.block_count,
+            block_size: header.block_size,
+            original_size: header.original_size,
+            seen: 0,
+            plain_total: 0,
+            packed_total: 0,
+        }
+    }
+
+    /// The next entry, checked. Call it for each of the header's
+    /// `block_count` entries, in order.
+    pub(crate) fn entry(&mut self, raw: &[u8; DIR_ENTRY_LEN]) -> Result<BlockEntry, EngineError> {
+        let compressed_len = le_u32(&raw[0..4]);
+        let uncompressed_len = le_u32(&raw[4..8]);
+        let block_crc = le_u32(&raw[8..12]);
+
+        self.seen += 1;
+        let is_last = self.seen == self.block_count;
         let length_ok = if is_last {
-            uncompressed_len >= 1 && uncompressed_len <= block_size
+            uncompressed_len >= 1 && uncompressed_len <= self.block_size
         } else {
-            uncompressed_len == block_size
+            uncompressed_len == self.block_size
         };
-        if !length_ok {
+        if !length_ok || u64::from(compressed_len) > largest_packed_len(uncompressed_len) {
             return Err(EngineError::InvalidHeader);
         }
         // Two sums of at most 2^32 values below 2^32 each: no overflow.
-        plain_total += u64::from(uncompressed_len);
-        packed_total += u64::from(compressed_len);
+        self.plain_total += u64::from(uncompressed_len);
+        self.packed_total += u64::from(compressed_len);
 
-        directory.push(BlockEntry {
+        Ok(BlockEntry {
             compressed_len,
             uncompressed_len,
             crc32: block_crc,
-        });
+        })
     }
 
-    if plain_total != original_size {
-        return Err(EngineError::InvalidHeader);
+    /// After the last entry: whether the block lengths add up to the size
+    /// in the header. Returns how many bytes the blocks take together.
+    pub(crate) fn finish(&self) -> Result<u64, EngineError> {
+        if self.plain_total != self.original_size {
+            return Err(EngineError::InvalidHeader);
+        }
+        Ok(self.packed_total)
     }
-    let blocks_len = (data.len() - dir_end) as u64;
-    if packed_total > blocks_len {
-        return Err(EngineError::Truncated);
-    }
-    if packed_total < blocks_len {
-        return Err(EngineError::TrailingData);
-    }
-
-    Ok((
-        PpmoHeader {
-            flags,
-            block_count,
-            original_size,
-            block_size,
-        },
-        directory,
-        dir_end,
-    ))
 }
 
 /// Four bytes as a little-endian number. The callers pass slices of exactly

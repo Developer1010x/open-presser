@@ -2,7 +2,7 @@
 
 use crate::{
     codec::{BlockKind, Decoder},
-    format::{crc32, read_header, BlockEntry, PpmoHeader},
+    format::{crc32, read_header, PpmoHeader},
     EngineError,
 };
 
@@ -25,6 +25,10 @@ pub struct DecodeLimits {
     pub max_block_bytes: usize,
     /// The largest archive, in bytes after decoding.
     pub max_total_bytes: u64,
+    /// The most blocks in one archive. The directory of an archive is held
+    /// in memory while it is read, 12 bytes for a block, and an archive of
+    /// very small blocks has a very long one: this is what bounds it.
+    pub max_blocks: u32,
 }
 
 impl DecodeLimits {
@@ -33,25 +37,19 @@ impl DecodeLimits {
     pub const UNLIMITED: Self = Self {
         max_block_bytes: u32::MAX as usize,
         max_total_bytes: u64::MAX,
+        max_blocks: u32::MAX,
     };
 
-    /// Whether an archive with this header and directory is within the
-    /// limits.
-    pub(crate) fn check(
-        &self,
-        header: &PpmoHeader,
-        directory: &[BlockEntry],
-    ) -> Result<(), EngineError> {
-        // `read_header` has checked that no block is longer than the block
-        // size and that the lengths add up to the original size, so the two
-        // numbers below speak for every block.
-        let largest_block = directory
-            .iter()
-            .map(|entry| entry.uncompressed_len)
-            .max()
-            .unwrap_or(0);
-        if largest_block as u64 > self.max_block_bytes as u64
+    /// Whether an archive with this header is within the limits. The header
+    /// alone says it, so this is asked before the directory is read.
+    pub(crate) fn check(&self, header: &PpmoHeader) -> Result<(), EngineError> {
+        // Every block but the last is one block size long, and the lengths
+        // add up to the original size: the largest block is the smaller of
+        // the two. A directory that says otherwise is refused as it is read.
+        let largest_block = u64::from(header.block_size).min(header.original_size);
+        if largest_block > self.max_block_bytes as u64
             || header.original_size > self.max_total_bytes
+            || header.block_count > self.max_blocks
         {
             return Err(EngineError::LimitExceeded);
         }
@@ -59,14 +57,12 @@ impl DecodeLimits {
     }
 }
 
-/// 16 MiB a block and 1 GiB an archive: far above what the compressor makes
-/// by default (64 KiB blocks), and an amount of memory a program can be
-/// asked for without knowing who sent the input.
 impl Default for DecodeLimits {
     fn default() -> Self {
         Self {
             max_block_bytes: 16 * 1024 * 1024,
             max_total_bytes: 1024 * 1024 * 1024,
+            max_blocks: 1 << 20,
         }
     }
 }
@@ -88,12 +84,12 @@ pub fn decompress(input: &[u8]) -> Result<Vec<u8>, EngineError> {
 /// let archive = compress(b"hello", &Default::default()).unwrap();
 ///
 /// // A caller that refuses anything over 1 KiB.
-/// let tight = DecodeLimits { max_block_bytes: 1024, max_total_bytes: 1024 };
+/// let tight = DecodeLimits { max_block_bytes: 1024, max_total_bytes: 1024, max_blocks: 1 };
 /// let got = decompress_with_limits(&archive, &tight).unwrap();
 /// assert_eq!(got, b"hello");
 ///
 /// // The same archive given tighter limits is refused rather than decoded.
-/// let strict = DecodeLimits { max_block_bytes: 1, max_total_bytes: 1 };
+/// let strict = DecodeLimits { max_block_bytes: 1, max_total_bytes: 1, max_blocks: 1 };
 /// assert!(matches!(
 ///     decompress_with_limits(&archive, &strict),
 ///     Err(EngineError::LimitExceeded),
@@ -124,7 +120,7 @@ pub(crate) fn for_each_block(
     mut on_block: impl FnMut(&[u8]) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
     let (header, directory, mut data_offset) = read_header(input)?;
-    limits.check(&header, &directory)?;
+    limits.check(&header)?;
 
     let mut decoder = Decoder::new();
     let mut raw = Vec::new();

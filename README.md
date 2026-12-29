@@ -153,6 +153,7 @@ let received = compress(b"abc", &Default::default()).unwrap();
 let limits = DecodeLimits {
     max_block_bytes: 64 * 1024,          // the largest block, decoded
     max_total_bytes: 10 * 1024 * 1024,   // the largest archive, decoded
+    max_blocks: 4096,                    // the most blocks in one archive
 };
 match decompress_with_limits(&received, &limits) {
     Ok(bytes) => { /* use them */ }
@@ -161,8 +162,8 @@ match decompress_with_limits(&received, &limits) {
 }
 ```
 
-`decompress` and `verify` use `DecodeLimits::default()`: 16 MiB a block and
-1 GiB an archive. `DecodeLimits::UNLIMITED` is for input the caller made or
+`decompress` and `verify` use `DecodeLimits::default()`: 16 MiB a block,
+1 GiB an archive, and about a million blocks. `DecodeLimits::UNLIMITED` is for input the caller made or
 trusts; the command line tool uses it. No error carries anything read from
 the input.
 

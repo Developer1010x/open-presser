@@ -23,6 +23,7 @@ use openpresser::{
 const LIMITS: DecodeLimits = DecodeLimits {
     max_block_bytes: 1 << 20,
     max_total_bytes: 8 << 20,
+    max_blocks: 1 << 16,
 };
 
 /// The three calls that take a whole archive must answer, and agree.

@@ -1,0 +1,373 @@
+//! Archives through streams: the same bytes and the same answers as the
+//! calls that take a whole input.
+
+use std::io::{Cursor, Read, Seek, SeekFrom, Write};
+
+use openpresser::format::{crc32, write_header, BlockEntry, PpmoHeader};
+use openpresser::{
+    compress, compress_stream, decompress_stream, decompress_with_limits, ArchiveReader,
+    ArchiveWriter, CompressOptions, DecodeLimits, EngineError,
+};
+
+fn options(block_size: usize) -> CompressOptions {
+    CompressOptions {
+        block_size,
+        max_depth: 32,
+        parallel: false,
+    }
+}
+
+fn text(len: usize) -> Vec<u8> {
+    b"the cat and the dog and the cat and the bird, and the fish. "
+        .iter()
+        .copied()
+        .cycle()
+        .take(len)
+        .collect()
+}
+
+fn noise(len: usize) -> Vec<u8> {
+    let mut state = 0x9E37_79B9_7F4A_7C15u64;
+    (0..len)
+        .map(|_| {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            (state.wrapping_mul(0x2545_F491_4F6C_DD1D) >> 56) as u8
+        })
+        .collect()
+}
+
+/// The archive a writer makes of `plain`, given in pieces of `piece` bytes.
+fn written(plain: &[u8], block_size: usize, piece: usize) -> Vec<u8> {
+    let mut writer = ArchiveWriter::new(
+        Cursor::new(Vec::new()),
+        plain.len() as u64,
+        &options(block_size),
+    )
+    .unwrap();
+    for part in plain.chunks(piece.max(1)) {
+        writer.write_all(part).unwrap();
+    }
+    writer.finish().unwrap().into_inner()
+}
+
+/// What a reader gives for `archive`, asked for `piece` bytes at a time.
+fn read_back(archive: &[u8], piece: usize) -> Result<Vec<u8>, EngineError> {
+    let mut reader = ArchiveReader::with_limits(archive, &DecodeLimits::UNLIMITED)?;
+    let mut out = Vec::new();
+    let mut buffer = vec![0u8; piece];
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => return Ok(out),
+            Ok(got) => out.extend_from_slice(&buffer[..got]),
+            Err(error) => {
+                return Err(match error.into_inner().map(|inner| inner.downcast()) {
+                    Some(Ok(inner)) => *inner,
+                    _ => panic!("an error with no EngineError inside"),
+                })
+            }
+        }
+    }
+}
+
+#[test]
+fn a_writer_makes_the_bytes_compress_makes() {
+    for (plain, block_size) in [
+        (Vec::new(), 65536),
+        (b"X".to_vec(), 65536),
+        (text(7000), 65536),
+        (text(7000), 1000),
+        (text(7000), 7000),
+        (text(7001), 7000),
+        (noise(3000), 256),
+        (vec![0u8; 5000], 1024),
+        (text(40), 1),
+        (text(140_000), 65536),
+    ] {
+        let whole = compress(&plain, &options(block_size)).unwrap();
+        for piece in [1, 7, 4096, 1 << 20] {
+            if piece == 1 && plain.len() > 10_000 {
+                continue;
+            }
+            assert!(
+                written(&plain, block_size, piece) == whole,
+                "{} bytes, blocks of {block_size}, pieces of {piece}",
+                plain.len()
+            );
+        }
+        // And both readers give the plain bytes back, asked in any pieces.
+        for piece in [1, 13, 1 << 16] {
+            if piece == 1 && plain.len() > 10_000 {
+                continue;
+            }
+            assert!(read_back(&whole, piece).unwrap() == plain);
+        }
+
+        let mut by_call = Cursor::new(Vec::new());
+        let length = compress_stream(
+            &plain[..],
+            plain.len() as u64,
+            &mut by_call,
+            &options(block_size),
+        )
+        .unwrap();
+        assert!(by_call.get_ref() == &whole);
+        assert_eq!(length, whole.len() as u64);
+
+        let mut out = Vec::new();
+        let info = decompress_stream(&whole[..], &mut out, &DecodeLimits::UNLIMITED).unwrap();
+        assert!(out == plain);
+        assert_eq!(info.original_size, plain.len() as u64);
+        assert_eq!(info.compressed_size, whole.len() as u64);
+        assert_eq!(info.block_count as usize, plain.len().div_ceil(block_size));
+    }
+}
+
+/// The reader reads what was made before the codec was rebuilt.
+#[test]
+fn a_reader_reads_the_kept_archives() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/../../testdata/golden");
+    let mut read = 0;
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|ext| ext != "ppmo") {
+            continue;
+        }
+        let archive = std::fs::read(&path).unwrap();
+        let whole = decompress_with_limits(&archive, &DecodeLimits::UNLIMITED).unwrap();
+        assert!(
+            read_back(&archive, 1000).unwrap() == whole,
+            "{}",
+            path.display()
+        );
+        read += 1;
+    }
+    assert!(read >= 40, "only {read} archives found");
+}
+
+/// An archive can start anywhere in its output, and the writer leaves the
+/// output standing at the archive's end.
+#[test]
+fn an_archive_can_start_in_the_middle_of_its_output() {
+    let plain = text(9000);
+    let mut output = Cursor::new(b"something in front".to_vec());
+    output.seek(SeekFrom::End(0)).unwrap();
+    let mut writer = ArchiveWriter::new(output, plain.len() as u64, &options(4096)).unwrap();
+    writer.write_all(&plain).unwrap();
+    let mut output = writer.finish().unwrap();
+    let end = output.stream_position().unwrap();
+    output.write_all(b"something behind").unwrap();
+
+    let bytes = output.into_inner();
+    let archive = &bytes[18..end as usize];
+    assert!(archive == compress(&plain, &options(4096)).unwrap());
+    assert_eq!(&bytes[..18], b"something in front");
+    assert_eq!(&bytes[end as usize..], b"something behind");
+}
+
+#[test]
+fn a_writer_holds_the_caller_to_the_length_given() {
+    // Too few bytes.
+    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new()), 10, &options(4)).unwrap();
+    writer.write_all(b"123456789").unwrap();
+    assert!(matches!(writer.finish(), Err(EngineError::LengthMismatch)));
+
+    // Too many: what fits is taken, the rest is refused.
+    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new()), 10, &options(4)).unwrap();
+    assert_eq!(writer.write(b"1234567890abc").unwrap(), 4);
+    writer.write_all(b"567890").unwrap();
+    let error = writer.write(b"a").unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(writer.finish().unwrap().into_inner() == compress(b"1234567890", &options(4)).unwrap());
+
+    for (input, length) in [(&b"12345"[..], 6u64), (&b"12345"[..], 4)] {
+        let result = compress_stream(input, length, Cursor::new(Vec::new()), &options(4));
+        assert!(
+            matches!(result, Err(EngineError::LengthMismatch)),
+            "{length}"
+        );
+    }
+
+    // The options `compress` refuses.
+    assert!(matches!(
+        ArchiveWriter::new(Cursor::new(Vec::new()), 10, &options(0)),
+        Err(EngineError::InvalidOptions)
+    ));
+    #[cfg(target_pointer_width = "64")]
+    assert!(matches!(
+        ArchiveWriter::new(Cursor::new(Vec::new()), 10, &options(1 << 32)),
+        Err(EngineError::InvalidOptions)
+    ));
+    // More blocks than 32 bits count.
+    assert!(matches!(
+        ArchiveWriter::new(Cursor::new(Vec::new()), 1 << 33, &options(1)),
+        Err(EngineError::InvalidOptions)
+    ));
+}
+
+/// Every cut and every changed byte of an archive: the reader and
+/// `decompress` give the same bytes, or both refuse. Neither panics.
+#[test]
+fn the_reader_and_decompress_agree_on_damaged_archives() {
+    let plain = text(700);
+    for block_size in [65536, 100] {
+        let archive = compress(&plain, &options(block_size)).unwrap();
+        let both = |bad: &[u8], what: &str| {
+            let whole = decompress_with_limits(bad, &DecodeLimits::UNLIMITED);
+            let stream = read_back(bad, 97);
+            match (&whole, &stream) {
+                (Ok(a), Ok(b)) => assert!(a == b, "{what}: different bytes"),
+                (Err(_), Err(_)) => {}
+                _ => panic!(
+                    "{what}: decompress {:?}, reader {:?}",
+                    whole.as_ref().map(Vec::len),
+                    stream.as_ref().map(Vec::len)
+                ),
+            }
+        };
+        for cut in 0..archive.len() {
+            both(&archive[..cut], &format!("cut at {cut}"));
+        }
+        for at in 0..archive.len() {
+            for change in [0x01u8, 0x80, 0xFF] {
+                let mut bad = archive.clone();
+                bad[at] ^= change;
+                both(&bad, &format!("byte {at}"));
+                if at < 22 {
+                    let sum = crc32(&bad[..22]);
+                    bad[22..26].copy_from_slice(&sum.to_le_bytes());
+                    both(&bad, &format!("header byte {at}, checksum made to fit"));
+                }
+            }
+        }
+        let mut longer = archive.clone();
+        longer.push(0);
+        assert!(matches!(
+            read_back(&longer, 64),
+            Err(EngineError::TrailingData)
+        ));
+        assert!(matches!(
+            read_back(&archive[..archive.len() - 1], 64),
+            Err(EngineError::Truncated)
+        ));
+    }
+}
+
+/// An input that never ends, and counts what is read from it.
+struct Endless {
+    start: Vec<u8>,
+    read: usize,
+}
+
+impl Read for Endless {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        for byte in buf.iter_mut() {
+            // After the start: directory entries that would pass every
+            // check, one block of one byte after another, for ever.
+            *byte = match self.start.get(self.read) {
+                Some(&byte) => byte,
+                None => [1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0][(self.read - self.start.len()) % 12],
+            };
+            self.read += 1;
+        }
+        Ok(buf.len())
+    }
+}
+
+/// A header that announces four thousand million blocks of one byte, on a
+/// stream that would go on sending their directory for ever. The limits
+/// refuse it after the 26 bytes of the header, before any of that
+/// directory is read or kept.
+#[test]
+fn a_directory_without_end_is_refused_from_the_header() {
+    let header = PpmoHeader {
+        flags: 0,
+        block_count: u32::MAX,
+        original_size: u32::MAX as u64,
+        block_size: 1,
+    };
+    let mut input = Endless {
+        start: write_header(&header, &[]),
+        read: 0,
+    };
+    let limits = DecodeLimits {
+        max_block_bytes: 1 << 20,
+        max_total_bytes: u64::MAX,
+        max_blocks: 1000,
+    };
+    assert!(matches!(
+        ArchiveReader::with_limits(&mut input, &limits),
+        Err(EngineError::LimitExceeded)
+    ));
+    assert_eq!(input.read, 26);
+
+    // One block more than the limit is refused, exactly the limit is not.
+    let plain = text(1001);
+    let archive = compress(&plain, &options(1)).unwrap();
+    assert!(matches!(
+        ArchiveReader::with_limits(&archive[..], &limits),
+        Err(EngineError::LimitExceeded)
+    ));
+    assert!(matches!(
+        decompress_with_limits(&archive, &limits),
+        Err(EngineError::LimitExceeded)
+    ));
+    let archive = compress(&plain[..1000], &options(1)).unwrap();
+    assert!(ArchiveReader::with_limits(&archive[..], &limits).is_ok());
+    assert!(decompress_with_limits(&archive, &limits).is_ok());
+}
+
+/// A directory entry that says its block takes more bytes than a block of
+/// that length can: refused from the directory, on both ways in, without
+/// those bytes being read.
+#[test]
+fn a_block_stored_in_more_bytes_than_it_can_take_is_refused() {
+    let header = PpmoHeader {
+        flags: 0,
+        block_count: 1,
+        original_size: 10,
+        block_size: 65536,
+    };
+    let entry = BlockEntry {
+        compressed_len: 100_000,
+        uncompressed_len: 10,
+        crc32: 0,
+    };
+    let mut archive = write_header(&header, &[entry]);
+    archive.resize(archive.len() + 100_000, 0);
+    assert!(matches!(
+        decompress_with_limits(&archive, &DecodeLimits::UNLIMITED),
+        Err(EngineError::InvalidHeader)
+    ));
+    let mut input = Endless {
+        start: archive[..38].to_vec(),
+        read: 0,
+    };
+    assert!(matches!(
+        ArchiveReader::with_limits(&mut input, &DecodeLimits::UNLIMITED),
+        Err(EngineError::InvalidHeader)
+    ));
+    assert_eq!(input.read, 38);
+}
+
+/// After an error, a reader goes on giving errors: it never hands out
+/// bytes of a block it could not check, nor pretends the archive ended.
+#[test]
+fn a_reader_that_failed_stays_failed() {
+    let plain = text(3000);
+    let mut archive = compress(&plain, &options(1000)).unwrap();
+    let last = archive.len() - 1;
+    archive[last] ^= 0xFF;
+    let mut reader = ArchiveReader::new(&archive[..]).unwrap();
+    let mut out = Vec::new();
+    let error = reader.read_to_end(&mut out).unwrap_err();
+    assert!(error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<EngineError>()));
+    // The two good blocks came out; nothing of the bad one did.
+    assert!(out == plain[..2000]);
+    let mut buffer = [0u8; 16];
+    assert!(reader.read(&mut buffer).is_err());
+    assert!(reader.read(&mut buffer).is_err());
+}

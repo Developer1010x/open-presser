@@ -75,6 +75,7 @@ proptest! {
         let limits = DecodeLimits {
             max_block_bytes: block_size,
             max_total_bytes: plain.len() as u64,
+            max_blocks: u32::MAX,
         };
         let restored = decompress_with_limits(&archive, &limits).unwrap();
         prop_assert!(restored == plain, "the restored bytes differ");
@@ -93,6 +94,7 @@ proptest! {
         let too_small = DecodeLimits {
             max_block_bytes: block_size,
             max_total_bytes: plain.len() as u64 - 1,
+            max_blocks: u32::MAX,
         };
         prop_assert!(matches!(
             decompress_with_limits(&archive, &too_small),
@@ -103,6 +105,7 @@ proptest! {
         let block_too_small = DecodeLimits {
             max_block_bytes: largest_block - 1,
             max_total_bytes: u64::MAX,
+            max_blocks: u32::MAX,
         };
         prop_assert!(matches!(
             decompress_with_limits(&archive, &block_too_small),
