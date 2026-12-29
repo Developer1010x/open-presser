@@ -8,15 +8,25 @@
 //!
 //! Every function takes any bytes and must return. A panic is a finding.
 
+use std::cell::RefCell;
+use std::io::{Cursor, Read, Write};
 use std::sync::OnceLock;
 
-use openpresser::block::decompress_block as decode_block;
+use openpresser::block::{compress_block as pack_once, decompress_block as decode_block};
 use openpresser::format::crc32;
 use openpresser::huffman::{decode_tokens, deserialise_table as read_table};
 use openpresser::{
-    compress, decompress_with_limits, inspect, verify, verify_with_limits, CompressOptions,
-    DecodeLimits,
+    compress, decompress_with_limits, inspect, verify, verify_with_limits, ArchiveReader,
+    ArchiveWriter, BlockKind, CompressOptions, DecodeLimits, Decoder, Encoder,
 };
+
+thread_local! {
+    /// One encoder and one decoder for every input of a run. They keep
+    /// their working memory from one block to the next, so anything left
+    /// over from an earlier block that changes a later answer shows up as
+    /// a difference from the calls that start fresh each time.
+    static KEPT: RefCell<(Encoder, Decoder)> = RefCell::new((Encoder::new(32), Decoder::new()));
+}
 
 /// Small, so that a run spends its time on many inputs, not on a few big
 /// ones. The fuzzer's own memory limit stands behind these.
@@ -34,6 +44,38 @@ fn whole_archive(archive: &[u8]) {
 
     // `verify` decodes the same blocks and checks the same sums.
     assert_eq!(unpacked.is_ok(), verified.is_ok());
+
+    // The reader takes the archive as a stream, a few bytes at a time, and
+    // must give the same bytes or refuse as well.
+    let streamed = ArchiveReader::with_limits(archive, &LIMITS).and_then(|mut reader| {
+        let mut bytes = Vec::new();
+        let mut piece = [0u8; 4096];
+        loop {
+            match reader.read(&mut piece) {
+                Ok(0) => return Ok(bytes),
+                Ok(got) => bytes.extend_from_slice(&piece[..got]),
+                // Which error it is does not matter here, only that it is one.
+                Err(_) => return Err(openpresser::EngineError::InvalidHeader),
+            }
+        }
+    });
+    match (&unpacked, &streamed) {
+        (Ok(whole), Ok(stream)) => assert!(whole == stream, "the reader gives other bytes"),
+        (Err(_), Err(_)) => {}
+        _ => panic!(
+            "decompress {}, the reader {}",
+            if unpacked.is_ok() {
+                "accepts"
+            } else {
+                "refuses"
+            },
+            if streamed.is_ok() {
+                "accepts"
+            } else {
+                "refuses"
+            }
+        ),
+    }
     if let Ok(bytes) = &unpacked {
         // What decodes had a readable header, and is as long as it said.
         let info = inspected
@@ -58,10 +100,31 @@ pub fn decompress_block(data: &[u8]) {
     };
     let expected = u32::from_le_bytes([length[0], length[1], length[2], 0]) as usize & 0xF_FFFF;
 
-    if let Ok(bytes) = decode_block(block, expected) {
+    let fresh = decode_block(block, expected);
+    if let Ok(bytes) = &fresh {
         // Never more and never fewer bytes than the caller asked for.
         assert_eq!(bytes.len(), expected);
     }
+
+    KEPT.with_borrow_mut(|(_, decoder)| {
+        // The decoder that has decoded other blocks before answers as the
+        // one that has decoded none.
+        let mut out = vec![0xEE; 5];
+        let kept = decoder.decompress_block(BlockKind::Packed, block, expected, &mut out);
+        match (&fresh, &kept) {
+            (Ok(bytes), Ok(())) => assert!(*bytes == out, "the kept decoder gives other bytes"),
+            (Err(_), Err(_)) => assert!(out.is_empty(), "bytes left after an error"),
+            _ => panic!("the kept decoder and a fresh one do not agree"),
+        }
+
+        // The same bytes as a block kept plain: right if and only if they
+        // are as many as expected, and then they come back as they are.
+        let stored = decoder.decompress_block(BlockKind::Stored, block, expected, &mut out);
+        assert_eq!(stored.is_ok(), block.len() == expected);
+        if stored.is_ok() {
+            assert!(out == block);
+        }
+    });
 }
 
 /// The code table of a block, and then tokens read with it from whatever
@@ -111,6 +174,62 @@ pub fn roundtrip(data: &[u8]) {
     assert!(restored == plain, "the restored bytes differ");
     // Within the default limits too, which these sizes are far below.
     verify(&archive).expect("our own archive verifies");
+
+    // The writer, given the same bytes in pieces, makes the same archive.
+    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new()), plain.len() as u64, &options)
+        .expect("these options are valid");
+    for piece in plain.chunks(1 + choice[1] as usize * 37) {
+        writer.write_all(piece).expect("a writer into memory");
+    }
+    let streamed = writer
+        .finish()
+        .expect("all the bytes were given")
+        .into_inner();
+    assert!(streamed == archive, "the writer makes another archive");
+
+    // One block through the kept encoder and decoder, in both forms.
+    let block = &plain[..plain.len().min(block_size)];
+    KEPT.with_borrow_mut(|(_, decoder)| {
+        // A depth of its own each time, so an encoder made here; the
+        // decoder is the kept one.
+        let mut encoder = Encoder::new(max_depth);
+        let (mut coded, mut back) = (Vec::new(), Vec::new());
+        encoder.pack_block(block, &mut coded);
+        assert!(
+            coded == pack_once(block, &options),
+            "pack_block and compress_block differ"
+        );
+        // The same encoder again gives the same bytes again.
+        let first = coded.clone();
+        encoder.pack_block(block, &mut coded);
+        assert!(coded == first, "an encoder used twice gives other bytes");
+
+        let kind = encoder.compress_block(block, &mut coded);
+        assert!(coded.len() <= block.len() || kind == BlockKind::Packed && block.is_empty());
+        if kind == BlockKind::Stored {
+            assert!(coded == block);
+        } else {
+            assert!(coded.len() < block.len());
+        }
+        decoder
+            .decompress_block(kind, &coded, block.len(), &mut back)
+            .expect("our own block decodes");
+        assert!(back == block, "the block came back changed");
+    });
+    KEPT.with_borrow_mut(|(encoder, _)| {
+        // And the encoder that has coded other blocks, at its own depth,
+        // against a fresh one at that depth.
+        let mut coded = Vec::new();
+        encoder.pack_block(block, &mut coded);
+        let depth_32 = CompressOptions {
+            max_depth: 32,
+            ..options.clone()
+        };
+        assert!(
+            coded == pack_once(block, &depth_32),
+            "the kept encoder gives other bytes"
+        );
+    });
 }
 
 /// Archives of several shapes: one block and many, text and bytes that do
