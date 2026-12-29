@@ -440,7 +440,9 @@ impl Scratch {
         let copied = std::io::copy(self.file(), &mut target)
             .and_then(|_| target.flush())
             .with_context(writing);
-        if copied.is_err() {
+        // A device or a pipe had nothing in it to lose, and the input is
+        // still there: nothing to keep for.
+        if copied.is_err() && !is_device_or_pipe(output) {
             self.keep = true;
             return copied.with_context(|| {
                 format!(
@@ -450,7 +452,7 @@ impl Scratch {
                 )
             });
         }
-        Ok(())
+        copied
     }
 }
 

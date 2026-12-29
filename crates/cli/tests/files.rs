@@ -449,4 +449,13 @@ fn an_output_with_no_room_fails_and_says_so() {
         assert!(String::from_utf8_lossy(&done.stderr).contains("/dev/full"));
     }
     assert_eq!(names(&folder), ["a.ppmo", "a.txt"]);
+    // Nor in the system's folder for temporary files, where `compress`
+    // makes its archive when the output is a device.
+    let left: Vec<_> = std::fs::read_dir(std::env::temp_dir())
+        .unwrap()
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".openpresser-") && name.ends_with(".tmp"))
+        .collect();
+    assert!(left.is_empty(), "left behind: {left:?}");
 }
