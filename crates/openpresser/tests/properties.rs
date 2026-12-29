@@ -72,10 +72,7 @@ proptest! {
 
         // Limits that fit this input exactly: nothing the compressor makes
         // is larger than it says.
-        let limits = DecodeLimits {
-            max_block_bytes: block_size,
-            max_total_bytes: plain.len() as u64,
-        };
+        let limits = DecodeLimits::new(block_size, plain.len() as u64);
         let restored = decompress_with_limits(&archive, &limits).unwrap();
         prop_assert!(restored == plain, "the restored bytes differ");
         verify_with_limits(&archive, &limits).unwrap();
@@ -90,20 +87,14 @@ proptest! {
         let options = CompressOptions { block_size, max_depth, parallel: false };
         let archive = compress(&plain, &options).unwrap();
 
-        let too_small = DecodeLimits {
-            max_block_bytes: block_size,
-            max_total_bytes: plain.len() as u64 - 1,
-        };
+        let too_small = DecodeLimits::new(block_size, plain.len() as u64 - 1);
         prop_assert!(matches!(
             decompress_with_limits(&archive, &too_small),
             Err(openpresser::EngineError::LimitExceeded)
         ));
 
         let largest_block = plain.len().min(block_size);
-        let block_too_small = DecodeLimits {
-            max_block_bytes: largest_block - 1,
-            max_total_bytes: u64::MAX,
-        };
+        let block_too_small = DecodeLimits::new(largest_block - 1, u64::MAX);
         prop_assert!(matches!(
             decompress_with_limits(&archive, &block_too_small),
             Err(openpresser::EngineError::LimitExceeded)
