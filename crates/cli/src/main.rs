@@ -296,40 +296,86 @@ fn open_with_length(input: &Path) -> Result<(Box<dyn Read>, u64)> {
 /// Runs `work` with a file to write its result into, and puts that result
 /// at `output` only when `work` has succeeded.
 ///
-/// The result is written to a new file beside `output` and given
+/// The result is written to a new file in the folder of `output` and given
 /// `output`'s name at the end. So a command that fails leaves `output` as
 /// it was, whether it was there before or not; and `compress a a` reads
 /// all of `a` before anything takes its place.
+///
+/// What follows from writing a new file and not into the old one:
+///
+/// - The folder must allow new files, not only the file itself.
+/// - A file that was there keeps its permissions, which are copied to the
+///   new one. It does not keep its owner, nor its other names if it had
+///   more than one (hard links): those go on naming the old content.
+/// - A file that is read-only is refused, as writing into it would be.
+/// - `output` given as a symbolic link stays a link: the file it leads to
+///   is the one replaced.
 ///
 /// An `output` that is there and is not an ordinary file (a device, a
 /// pipe) is written to as it is, and is never replaced or removed.
 fn write_output<T>(output: &Path, work: impl FnOnce(File) -> Result<T>) -> Result<T> {
     let writing = || format!("writing {}", output.display());
 
-    if std::fs::metadata(output).is_ok_and(|about| !about.is_file()) {
+    // What is at `output` now, following a link to where it leads.
+    let there = match std::fs::metadata(output) {
+        Ok(about) => Some(about),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error).with_context(writing),
+    };
+    let in_place = match &there {
+        // A device or a pipe.
+        Some(about) => !about.is_file(),
+        // Nothing there, but a link by that name that leads nowhere yet:
+        // writing through it makes the file it names.
+        None => std::fs::symlink_metadata(output).is_ok(),
+    };
+    if in_place {
         let target = OpenOptions::new()
             .write(true)
+            .create(true)
+            .truncate(false)
             .open(output)
             .with_context(writing)?;
         return work(target);
     }
+    if there
+        .as_ref()
+        .is_some_and(|about| about.permissions().readonly())
+    {
+        anyhow::bail!("writing {}: the file is read-only", output.display());
+    }
 
-    let mut name = std::ffi::OsString::from(".");
-    name.push(output.file_name().with_context(writing)?);
-    name.push(format!(".{}.part", std::process::id()));
-    let part = output.with_file_name(name);
+    // The file to replace: where a link leads, not the link.
+    let place = match &there {
+        Some(_) => std::fs::canonicalize(output).with_context(writing)?,
+        None => output.to_path_buf(),
+    };
+    // A short name of its own, so that a long file name does not make it
+    // too long, in the same folder, so that the rename cannot cross disks.
+    let part = place.with_file_name(format!(".openpresser-{}.part", std::process::id()));
+    let through = || {
+        format!(
+            "writing {} (through a new file, {})",
+            output.display(),
+            part.display()
+        )
+    };
     // `create_new`: a file of that name that is somebody else's is not ours
     // to write over, and nothing is removed below that this did not make.
     let target = OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&part)
-        .with_context(writing)?;
+        .with_context(through)?;
 
-    let done = work(target).and_then(|value| {
-        std::fs::rename(&part, output).with_context(writing)?;
+    let done = (|| {
+        if let Some(about) = &there {
+            std::fs::set_permissions(&part, about.permissions()).with_context(through)?;
+        }
+        let value = work(target)?;
+        std::fs::rename(&part, &place).with_context(through)?;
         Ok(value)
-    });
+    })();
     if done.is_err() {
         let _ = std::fs::remove_file(&part);
     }

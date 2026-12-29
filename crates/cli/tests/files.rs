@@ -150,10 +150,12 @@ fn a_failed_command_leaves_what_was_there() {
     assert_eq!(names(&folder), ["a.txt", "bad.ppmo", "kept"]);
 }
 
-/// A file that may not be written is not removed for it.
+/// A file that is read-only is refused, as writing into it would be, and
+/// is left as it was. Replacing it with a new file would get around what
+/// its owner set.
 #[cfg(unix)]
 #[test]
-fn an_output_that_may_not_be_written_is_not_removed() {
+fn a_read_only_output_is_refused_and_kept() {
     use std::os::unix::fs::PermissionsExt;
 
     let folder = folder("read-only");
@@ -162,19 +164,92 @@ fn an_output_that_may_not_be_written_is_not_removed() {
     std::fs::write(&kept, b"I was here first").unwrap();
     std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o444)).unwrap();
 
-    // The folder can be written to, so the command succeeds: the new file
-    // takes the old one's name, as `mv` would do it. What matters is that a
-    // failure does not cost the old file, so make it fail.
-    let done = run(&[
-        "compress".as_ref(),
-        plain.as_ref(),
-        kept.as_ref(),
-        "--block-kb".as_ref(),
-        "0".as_ref(),
-    ]);
+    let done = run(&["compress".as_ref(), plain.as_ref(), kept.as_ref()]);
     assert!(!done.status.success());
     assert_eq!(std::fs::read(&kept).unwrap(), b"I was here first");
     assert_eq!(names(&folder), ["a.txt", "kept.ppmo"]);
+}
+
+/// A file that is replaced keeps its permissions: one that only its owner
+/// could read is not readable by everybody afterwards.
+#[cfg(unix)]
+#[test]
+fn a_replaced_file_keeps_its_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let folder = folder("mode");
+    let (plain, packed, secret) = (
+        folder.join("a.txt"),
+        folder.join("a.ppmo"),
+        folder.join("secret.txt"),
+    );
+    std::fs::write(&plain, text()).unwrap();
+    std::fs::write(&secret, b"old").unwrap();
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+
+    assert!(run(&["compress".as_ref(), plain.as_ref(), packed.as_ref()])
+        .status
+        .success());
+    assert!(
+        run(&["decompress".as_ref(), packed.as_ref(), secret.as_ref()])
+            .status
+            .success()
+    );
+    assert!(std::fs::read(&secret).unwrap() == text());
+    let mode = std::fs::metadata(&secret).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "mode is {mode:o}");
+}
+
+/// An output given as a link stays a link, and the file it leads to gets
+/// the result.
+#[cfg(unix)]
+#[test]
+fn an_output_that_is_a_link_is_written_through() {
+    let folder = folder("link");
+    let inner = folder.join("inner");
+    std::fs::create_dir_all(&inner).unwrap();
+    let (plain, packed) = (folder.join("a.txt"), folder.join("a.ppmo"));
+    let (real, link, nowhere) = (
+        inner.join("real.txt"),
+        folder.join("link"),
+        folder.join("nowhere"),
+    );
+    std::fs::write(&plain, text()).unwrap();
+    std::fs::write(&real, b"old").unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    std::os::unix::fs::symlink(inner.join("made.txt"), &nowhere).unwrap();
+
+    assert!(run(&["compress".as_ref(), plain.as_ref(), packed.as_ref()])
+        .status
+        .success());
+    assert!(
+        run(&["decompress".as_ref(), packed.as_ref(), link.as_ref()])
+            .status
+            .success()
+    );
+    assert!(std::fs::symlink_metadata(&link)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert!(std::fs::read(&real).unwrap() == text());
+
+    // A link to a file that is not there yet: the file is made.
+    assert!(
+        run(&["decompress".as_ref(), packed.as_ref(), nowhere.as_ref()])
+            .status
+            .success()
+    );
+    assert!(std::fs::symlink_metadata(&nowhere)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert!(std::fs::read(inner.join("made.txt")).unwrap() == text());
+
+    assert_eq!(
+        names(&folder),
+        ["a.ppmo", "a.txt", "inner", "link", "nowhere"]
+    );
+    assert_eq!(names(&inner), ["made.txt", "real.txt"]);
 }
 
 /// An input that does not say how long it is: read whole, then compressed.

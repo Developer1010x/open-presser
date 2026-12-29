@@ -115,7 +115,8 @@ nothing. `bench` and `score` read the file whole.
 
 `compress` and `decompress` write to a new file beside the output and give it
 the output's name when they are done, so a command that fails leaves what was
-there as it was. An input that is not an ordinary file, such as a pipe, is
+there as it was. A file that is replaced keeps its permissions; the folder
+must allow new files; a read-only file is refused; a link stays a link. An input that is not an ordinary file, such as a pipe, is
 read whole before it is compressed: an archive holds the length of its input
 at its start.
 
