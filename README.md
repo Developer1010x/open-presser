@@ -72,8 +72,8 @@ The CLI binary is produced at `target/release/openpresser`.
 ## CLI usage
 
 ```sh
-# Compress (tune block size, search depth, parallelism)
-openpresser compress  input.txt  output.ppmo [--block-kb 64] [--depth 32] [--no-parallel]
+# Compress (tune block size and search depth)
+openpresser compress  input.txt  output.ppmo [--block-kb 64] [--depth 32]
 
 # Decompress
 openpresser decompress output.ppmo restored.txt
@@ -104,9 +104,14 @@ without decompressing anything. It does not check the block payloads.
 `openpresser verify` performs a complete integrity pass: it decompresses every
 block, compares each block's CRC32 against the stored value, and confirms the
 reconstructed length matches the header. It keeps only one decoded block at a
-time rather than the whole output, although the CLI reads the whole archive into
-memory. It is a check against accidental damage, not tampering: see
+time rather than the whole output. It is a check against accidental damage, not tampering: see
 [Limitations](#limitations).
+
+`compress`, `decompress`, `verify` and `info` hold one block of the file in
+memory at a time, whatever its length: a 1 GiB file is compressed in under
+2 MB and restored in under 1 MB (see [docs/DESIGN.md](docs/DESIGN.md#memory)).
+`compress` runs on one thread; `--no-parallel` is still accepted and changes
+nothing. `bench` and `score` read the file whole.
 
 ## Library usage
 
@@ -128,13 +133,63 @@ println!("{} bytes -> {} bytes", meta.original_size, meta.compressed_size);
 verify(&compressed).unwrap();
 ```
 
+### One block at a time
+
+`compress` and `decompress` take a whole input and give a whole output. For
+anything long, or anything that arrives in pieces, there are two more ways in.
+
+**Streams**, for an archive as a file or anything else that can seek:
+
+```rust
+use std::io::{Cursor, Read, Write};
+use openpresser::{ArchiveReader, ArchiveWriter, CompressOptions};
+
+let plain = b"one block in memory at a time. ".repeat(100);
+
+// The length is given first: the header of an archive holds it.
+let output = Cursor::new(Vec::new());
+let mut writer = ArchiveWriter::new(output, plain.len() as u64, &CompressOptions::default()).unwrap();
+writer.write_all(&plain).unwrap();
+let archive = writer.finish().unwrap().into_inner();
+
+let mut back = Vec::new();
+ArchiveReader::new(&archive[..]).unwrap().read_to_end(&mut back).unwrap();
+assert_eq!(back, plain);
+```
+
+These write and read the same archives as `compress` and `decompress`, byte
+for byte. `compress_stream` and `decompress_stream` do the loop for you.
+
+**Blocks**, for a caller with a framing of its own, such as a file transfer
+that sends one block and then the next:
+
+```rust
+use openpresser::{BlockKind, Decoder, Encoder};
+
+let mut encoder = Encoder::new(32);
+let mut decoder = Decoder::new();
+let (mut coded, mut back) = (Vec::new(), Vec::new());
+
+for block in [&b"abracadabra abracadabra abracadabra"[..], &[7u8, 1, 9]] {
+    let kind = encoder.compress_block(block, &mut coded);
+    // Send `kind`, `block.len()` and `coded`. The other side does:
+    decoder.decompress_block(kind, &coded, block.len(), &mut back).unwrap();
+    assert_eq!(back, block);
+}
+```
+
+A block that would not get smaller comes back as `BlockKind::Stored`, the
+plain bytes as they are, so data that does not compress never grows. Both
+types take their working memory at the first block and keep it: a later
+block of that length or shorter takes none.
+
 ### `CompressOptions`
 
 | Field        | Default | Meaning                                        |
 |--------------|---------|------------------------------------------------|
 | `block_size` | `65536` | Block size in bytes.                           |
 | `max_depth`  | `32`    | Hash-chain entries examined per position.      |
-| `parallel`   | `true`  | Compress blocks in parallel via `rayon`.       |
+| `parallel`   | `true`  | Compress blocks in parallel via `rayon`. Used by `compress` only: the stream writer and `Encoder` take one block at a time. |
 
 The first chain entry examined is the current position itself, so a depth of 0 or
 1 finds no matches.
