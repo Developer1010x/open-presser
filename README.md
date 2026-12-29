@@ -168,8 +168,10 @@ the input.
 
 ## Limitations
 
-- Do not open untrusted archives yet. The decoder now checks what it reads
-  (`crates/openpresser/tests/hostile.rs`), but it has not been fuzzed.
+- The decoder checks everything it reads, and has been fuzzed for an hour on
+  each of five targets with no finding ([docs/FUZZING.md](docs/FUZZING.md)).
+  That is evidence, not proof. For archives from somebody else, set
+  `DecodeLimits`.
 - A valid archive can expand a great deal, and every block costs a table of
   32,768 entries to decode, however small the block. Set `DecodeLimits` for
   input from somebody else.
@@ -186,13 +188,16 @@ cargo bench -p openpresser                         # criterion micro-benchmarks
 
 The tests read `testdata/dickens.txt` from the repository and fail when it
 is missing. CI (`.github/workflows/ci.yml`) runs formatting, clippy, the
-tests on Linux, macOS and Windows, a `cargo check` on Rust 1.88, and a check
-that the library crate does not print.
+tests on Linux, macOS and Windows, a `cargo check` on Rust 1.88, a check
+that the library crate does not print, and one minute of fuzzing for each
+target. How to fuzz for longer, and what the runs so far found, is in
+[docs/FUZZING.md](docs/FUZZING.md).
 
 ## Documentation
 
 - [Requirements](docs/REQUIREMENTS.md)
 - [Design](docs/DESIGN.md)
+- [Fuzzing](docs/FUZZING.md)
 
 ## Licence
 
