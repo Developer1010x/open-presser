@@ -113,14 +113,13 @@ memory at a time, whatever its length: a 1 GiB file is compressed in under
 `compress` runs on one thread; `--no-parallel` is still accepted and changes
 nothing. `bench` and `score` read the file whole.
 
-`decompress` reads its archive twice: every block is decoded and checked
-before the output is opened, so a damaged archive leaves a file that was there
-as it was. Three inputs and outputs cannot be handled a block at a time and
-are held in memory whole, as everything was before: an input that is not an
-ordinary file, such as a pipe (it can be read once, and an archive holds its
-length at its start); an input that is the same file as the output; and, for
-`compress`, an output that is a pipe or a device (the directory of an archive
-stands in front of its blocks and is filled in at the end).
+`compress` and `decompress` do their work in a file of their own, beside the
+output, and copy the result into the output only when it is whole. A command
+that fails has not touched the output; the output is written into, not
+replaced, so its permissions and links stay; and input and output may be the
+same file. It costs room on the disk for the result a second time while the
+command runs. That file is removed at the end; a command that is killed can
+leave one behind, named `.openpresser-<number>-<number>.tmp`.
 
 ## Library usage
 

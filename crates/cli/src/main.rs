@@ -14,8 +14,8 @@ use indicatif::{ProgressBar, ProgressStyle};
 use openpresser::{
     compress_stream, decompress_stream, ArchiveInfo, ArchiveReader, CompressOptions, DecodeLimits,
 };
-use std::fs::File;
-use std::io::{BufReader, BufWriter, Cursor, Read, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use weissman::{compute_score, display_score};
@@ -131,38 +131,42 @@ fn cmd_compress(input: &Path, output: &Path, block_kb: usize, depth: usize) -> R
         max_depth: depth,
         parallel: false,
     };
-    // Asked before the output is opened, which empties it: options the
-    // library refuses must not cost the file that is there.
+    // Options the library refuses are refused before anything is read.
     openpresser::compress(&[], &opts).context("compression failed")?;
 
-    let source = Source::open(input, output)?;
-    let length = source.len();
+    let reading = || format!("reading {}", input.display());
+    let mut source = File::open(input).with_context(reading)?;
+    // An archive holds the length of its input in its header, so it must be
+    // known before the first byte is compressed. An ordinary file says how
+    // long it is. Anything else (a pipe, `/dev/stdin`) is copied to a file
+    // of our own first, which is how its length is learnt.
+    let mut spooled;
+    let length = if source.metadata().with_context(reading)?.is_file() {
+        source.metadata().with_context(reading)?.len()
+    } else {
+        spooled = Scratch::near(output)?;
+        let length = std::io::copy(&mut source, spooled.file()).with_context(reading)?;
+        spooled.rewind()?;
+        source = spooled.take_file();
+        length
+    };
+
     let pb = progress_bar(length, "Compressing");
     let start = Instant::now();
 
-    let writing = || format!("writing {}", output.display());
-    let compressed = if is_ordinary_or_new(output) {
-        // One block of the file is in memory at a time, whatever its length.
-        let target = File::create(output).with_context(writing)?;
-        compress_stream(
-            pb.wrap_read(source.reader()?),
-            length,
-            BufWriter::new(target),
-            &opts,
-        )
-        .context("compression failed")?
-    } else {
-        // A pipe or a device cannot go back to fill in the directory, which
-        // stands in front of the blocks: the archive is made in memory and
-        // written out whole.
-        let mut archive = Cursor::new(Vec::new());
-        let compressed =
-            compress_stream(pb.wrap_read(source.reader()?), length, &mut archive, &opts)
-                .context("compression failed")?;
-        let mut target = File::create(output).with_context(writing)?;
-        target.write_all(archive.get_ref()).with_context(writing)?;
-        compressed
-    };
+    // The archive is made in a file of our own, one block of the input in
+    // memory at a time. Bytes added to the input after its length was read
+    // are not part of it.
+    let mut made = Scratch::near(output)?;
+    let compressed = compress_stream(
+        pb.wrap_read(BufReader::new(source).take(length)),
+        length,
+        BufWriter::new(made.file()),
+        &opts,
+    )
+    .context("compression failed")?;
+    // Only a finished archive reaches the output.
+    made.copy_to(output)?;
     let elapsed = start.elapsed();
     pb.finish_and_clear();
 
@@ -178,24 +182,23 @@ fn cmd_compress(input: &Path, output: &Path, block_kb: usize, depth: usize) -> R
 }
 
 fn cmd_decompress(input: &Path, output: &Path) -> Result<()> {
-    let source = Source::open(input, output)?;
-    let pb = progress_bar(source.len(), "Decompressing");
+    let reading = || format!("reading {}", input.display());
+    let source = File::open(input).with_context(reading)?;
+    let length = source.metadata().with_context(reading)?.len();
+
+    let pb = progress_bar(length, "Decompressing");
     let start = Instant::now();
 
-    // The archive is read twice. The first time every block is decoded and
-    // checked and nothing is written; only an archive that passes is then
-    // decoded into the output. Opening the output empties it, so this is
-    // what lets a damaged archive leave the file that is there as it was.
-    decompress_stream(source.reader()?, std::io::sink(), &LIMITS)
-        .context("decompression failed")?;
-
-    let target = File::create(output).with_context(|| format!("writing {}", output.display()))?;
+    // Decoded into a file of our own, every block checked on the way. Only
+    // a whole, checked result reaches the output.
+    let mut made = Scratch::near(output)?;
     let info = decompress_stream(
-        pb.wrap_read(source.reader()?),
-        BufWriter::new(target),
+        pb.wrap_read(BufReader::new(source)),
+        BufWriter::new(made.file()),
         &LIMITS,
     )
     .context("decompression failed")?;
+    made.copy_to(output)?;
     let elapsed = start.elapsed();
     pb.finish_and_clear();
 
@@ -240,17 +243,18 @@ fn cmd_score(input: &Path) -> Result<()> {
 
 fn cmd_info(input: &Path) -> Result<()> {
     let source = File::open(input).with_context(|| format!("reading {}", input.display()))?;
-    let length = source
+    let about = source
         .metadata()
-        .with_context(|| format!("reading {}", input.display()))?
-        .len();
+        .with_context(|| format!("reading {}", input.display()))?;
+    let (is_file, length) = (about.is_file(), about.len());
 
     // The header and the directory are read, and no block.
     let reader = ArchiveReader::with_limits(BufReader::new(source), &LIMITS)
         .context("not a valid PPMO archive")?;
     let info = reader.info();
-    // The directory says how long the archive is; the file must be that long.
-    if info.compressed_size != length {
+    // The directory says how long the archive is; a file must be that long.
+    // A pipe does not say how long it is, and is not asked.
+    if is_file && info.compressed_size != length {
         anyhow::bail!(
             "not a valid PPMO archive: its directory describes {} bytes, and the file has {}",
             info.compressed_size,
@@ -293,80 +297,117 @@ fn print_info(path: &str, info: &ArchiveInfo) {
 
 // ── Helpers ───────────────────────────────────────────────────────────────
 
-/// The input of `compress` or `decompress`: something that can be read
-/// from its start more than once, and says how long it is.
+/// A file of this run's own, to do its work in. It is removed when the
+/// run is done with it, whether the run succeeded or not.
 ///
-/// An ordinary file is read from the disk, one block in memory at a time.
-/// Two kinds of input are read whole into memory first, as every input was
-/// before the tool worked in streams:
+/// `compress` and `decompress` never write their result into the output as
+/// they go. They write it here, and copy it into the output when it is
+/// whole. That keeps three things at once:
 ///
-/// - one that is not an ordinary file (a pipe, `/dev/stdin`): it can be
-///   read only once, and does not say how long it is, which an archive
-///   holds in its header;
-/// - one that is the same file as the output: opening the output empties
-///   it.
-enum Source {
-    File(PathBuf, u64),
-    Memory(Vec<u8>),
+/// - memory stays small, whatever the length of the file;
+/// - a run that fails, for any reason and at any point before the copy, has
+///   not touched the output;
+/// - the output is written into, not replaced, so its permissions, owner
+///   and links are what they were.
+///
+/// It also means the input is read once and to its end before the output
+/// is opened, so the two may be the same file, by any name.
+///
+/// The price is room on the disk for the result a second time while the
+/// run lasts, and the time to copy it.
+struct Scratch {
+    path: PathBuf,
+    file: Option<File>,
 }
 
-impl Source {
-    fn open(input: &Path, output: &Path) -> Result<Self> {
-        let reading = || format!("reading {}", input.display());
-        let mut file = File::open(input).with_context(reading)?;
-        let about = file.metadata().with_context(reading)?;
-        if about.is_file() && !same_file(input, output) {
-            return Ok(Source::File(input.to_path_buf(), about.len()));
+impl Scratch {
+    /// A new, empty file in the folder of `output`, where there is room for
+    /// the result if there is room anywhere; or, if no file can be made
+    /// there, in the system's folder for temporary files.
+    fn near(output: &Path) -> Result<Self> {
+        let beside = match output.parent() {
+            Some(folder) if !folder.as_os_str().is_empty() => folder.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        let mut last = None;
+        for folder in [beside, std::env::temp_dir()] {
+            // A name that is free: `create_new` makes the file only if no
+            // file of that name is there, so nothing of anybody's is ever
+            // opened or written over.
+            for attempt in 0..1000u32 {
+                let path =
+                    folder.join(format!(".openpresser-{}-{attempt}.tmp", std::process::id()));
+                let mut options = OpenOptions::new();
+                options.read(true).write(true).create_new(true);
+                // It holds the user's data: for the user alone.
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::OpenOptionsExt;
+                    options.mode(0o600);
+                }
+                match options.open(&path) {
+                    Ok(file) => {
+                        return Ok(Self {
+                            path,
+                            file: Some(file),
+                        })
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    Err(error) => {
+                        last = Some((path, error));
+                        break;
+                    }
+                }
+            }
         }
-        let mut all = Vec::new();
-        file.read_to_end(&mut all).with_context(reading)?;
-        Ok(Source::Memory(all))
+        match last {
+            Some((path, error)) => {
+                Err(error).with_context(|| format!("making a file to work in, {}", path.display()))
+            }
+            None => anyhow::bail!("no free name for a file to work in"),
+        }
     }
 
-    fn len(&self) -> u64 {
-        match self {
-            Source::File(_, length) => *length,
-            Source::Memory(all) => all.len() as u64,
-        }
+    fn file(&mut self) -> &mut File {
+        self.file
+            .as_mut()
+            .expect("the file is there until it is taken")
     }
 
-    /// The input from its start.
-    fn reader(&self) -> Result<Box<dyn Read + '_>> {
-        Ok(match self {
-            Source::File(path, _) => Box::new(BufReader::new(
-                File::open(path).with_context(|| format!("reading {}", path.display()))?,
-            )),
-            Source::Memory(all) => Box::new(&all[..]),
-        })
+    fn rewind(&mut self) -> Result<()> {
+        self.file()
+            .seek(SeekFrom::Start(0))
+            .with_context(|| format!("reading {}", self.path.display()))?;
+        Ok(())
+    }
+
+    /// The file itself, to read from. It is still removed when `self` is
+    /// dropped; what was taken stays readable until it is closed.
+    fn take_file(&mut self) -> File {
+        self.file.take().expect("taken once")
+    }
+
+    /// Writes all that is in this file into `output`. This is the first
+    /// moment `output` is opened.
+    fn copy_to(&mut self, output: &Path) -> Result<()> {
+        self.file()
+            .flush()
+            .with_context(|| format!("writing {}", self.path.display()))?;
+        self.rewind()?;
+        let writing = || format!("writing {}", output.display());
+        let mut target = File::create(output).with_context(writing)?;
+        std::io::copy(self.file(), &mut target).with_context(writing)?;
+        target.flush().with_context(writing)?;
+        Ok(())
     }
 }
 
-/// Whether the two paths name one file: by different spellings, through a
-/// link, or as two names of the same file.
-fn same_file(one: &Path, other: &Path) -> bool {
-    let (Ok(a), Ok(b)) = (std::fs::metadata(one), std::fs::metadata(other)) else {
-        // One of them is not there, so they are not the same.
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        a.dev() == b.dev() && a.ino() == b.ino()
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        // Closed first: a file that is open cannot be removed everywhere.
+        self.file.take();
+        let _ = std::fs::remove_file(&self.path);
     }
-    #[cfg(not(unix))]
-    {
-        let _ = (a, b);
-        match (std::fs::canonicalize(one), std::fs::canonicalize(other)) {
-            (Ok(a), Ok(b)) => a == b,
-            _ => false,
-        }
-    }
-}
-
-/// Whether `output` is an ordinary file or not there yet, and so can be
-/// written to with going back in it. False for a pipe or a device.
-fn is_ordinary_or_new(output: &Path) -> bool {
-    std::fs::metadata(output).map_or(true, |about| about.is_file())
 }
 
 fn progress_bar(len: u64, msg: &'static str) -> ProgressBar {

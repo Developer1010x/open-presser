@@ -150,6 +150,51 @@ fn a_failed_command_leaves_what_was_there() {
     assert_eq!(names(&folder), ["a.txt", "bad.ppmo", "kept"]);
 }
 
+/// A command that cannot finish leaves a good result that was there, and
+/// `info` reads an archive from a pipe, which does not say how long it is.
+#[test]
+fn an_archive_that_is_cut_short_does_not_cost_the_output() {
+    let folder = folder("cut");
+    let (plain, packed, back) = (
+        folder.join("a.txt"),
+        folder.join("a.ppmo"),
+        folder.join("b.txt"),
+    );
+    std::fs::write(&plain, text()).unwrap();
+    assert!(run(&["compress".as_ref(), plain.as_ref(), packed.as_ref()])
+        .status
+        .success());
+    assert!(
+        run(&["decompress".as_ref(), packed.as_ref(), back.as_ref()])
+            .status
+            .success()
+    );
+
+    let cut = folder.join("cut.ppmo");
+    let archive = std::fs::read(&packed).unwrap();
+    std::fs::write(&cut, &archive[..archive.len() / 2]).unwrap();
+    assert!(!run(&["decompress".as_ref(), cut.as_ref(), back.as_ref()])
+        .status
+        .success());
+    assert!(!run(&["info".as_ref(), cut.as_ref()]).status.success());
+    assert!(std::fs::read(&back).unwrap() == text());
+    assert_eq!(names(&folder), ["a.ppmo", "a.txt", "b.txt", "cut.ppmo"]);
+
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::process::Stdio;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_openpresser"))
+            .args(["info".as_ref(), Path::new("/dev/stdin").as_os_str()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(&archive).unwrap();
+        assert!(child.wait().unwrap().success());
+    }
+}
+
 /// A file this user may not write is not written, and is left as it was.
 #[cfg(unix)]
 #[test]
