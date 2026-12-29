@@ -139,10 +139,13 @@ fn cmd_compress(input: &Path, output: &Path, block_kb: usize, depth: usize) -> R
     // An archive holds the length of its input in its header, so it must be
     // known before the first byte is compressed. An ordinary file says how
     // long it is. Anything else (a pipe, `/dev/stdin`) is copied to a file
-    // of our own first, which is how its length is learnt.
+    // of our own first, which is how its length is learnt. So is a file
+    // that says it is empty: some that say so are not (those under `/proc`
+    // are made as they are read), and an empty one costs nothing to copy.
+    let about = source.metadata().with_context(reading)?;
     let mut spooled;
-    let length = if source.metadata().with_context(reading)?.is_file() {
-        source.metadata().with_context(reading)?.len()
+    let length = if about.is_file() && about.len() > 0 {
+        about.len()
     } else {
         spooled = Scratch::near(output)?;
         let length = std::io::copy(&mut source, spooled.file()).with_context(reading)?;
@@ -189,16 +192,32 @@ fn cmd_decompress(input: &Path, output: &Path) -> Result<()> {
     let pb = progress_bar(length, "Decompressing");
     let start = Instant::now();
 
-    // Decoded into a file of our own, every block checked on the way. Only
-    // a whole, checked result reaches the output.
-    let mut made = Scratch::near(output)?;
-    let info = decompress_stream(
-        pb.wrap_read(BufReader::new(source)),
-        BufWriter::new(made.file()),
-        &LIMITS,
-    )
-    .context("decompression failed")?;
-    made.copy_to(output)?;
+    let info = if is_device_or_pipe(output) {
+        // Nothing is there to keep safe, and what is written cannot be
+        // taken back: the blocks go straight out as they are checked.
+        let target = OpenOptions::new()
+            .write(true)
+            .open(output)
+            .with_context(|| format!("writing {}", output.display()))?;
+        decompress_stream(
+            pb.wrap_read(BufReader::new(source)),
+            BufWriter::new(target),
+            &LIMITS,
+        )
+        .with_context(|| format!("decompression into {} failed", output.display()))?
+    } else {
+        // Decoded into a file of our own, every block checked on the way.
+        // Only a whole, checked result reaches the output.
+        let mut made = Scratch::near(output)?;
+        let info = decompress_stream(
+            pb.wrap_read(BufReader::new(source)),
+            BufWriter::new(made.file()),
+            &LIMITS,
+        )
+        .context("decompression failed")?;
+        made.copy_to(output)?;
+        info
+    };
     let elapsed = start.elapsed();
     pb.finish_and_clear();
 
@@ -318,19 +337,34 @@ fn print_info(path: &str, info: &ArchiveInfo) {
 struct Scratch {
     path: PathBuf,
     file: Option<File>,
+    /// Set when this file is the only whole copy of a result: it is then
+    /// left where it is, and the user is told where.
+    keep: bool,
+}
+
+/// Whether something is at `path` that is not an ordinary file.
+fn is_device_or_pipe(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|about| !about.is_file())
 }
 
 impl Scratch {
     /// A new, empty file in the folder of `output`, where there is room for
     /// the result if there is room anywhere; or, if no file can be made
-    /// there, in the system's folder for temporary files.
+    /// there, in the system's folder for temporary files. For an `output`
+    /// that is a device or a pipe, whose folder is no place for files, in
+    /// that folder at once.
     fn near(output: &Path) -> Result<Self> {
         let beside = match output.parent() {
             Some(folder) if !folder.as_os_str().is_empty() => folder.to_path_buf(),
             _ => PathBuf::from("."),
         };
+        let folders = if is_device_or_pipe(output) {
+            vec![std::env::temp_dir()]
+        } else {
+            vec![beside, std::env::temp_dir()]
+        };
         let mut last = None;
-        for folder in [beside, std::env::temp_dir()] {
+        for folder in folders {
             // A name that is free: `create_new` makes the file only if no
             // file of that name is there, so nothing of anybody's is ever
             // opened or written over.
@@ -350,6 +384,7 @@ impl Scratch {
                         return Ok(Self {
                             path,
                             file: Some(file),
+                            keep: false,
                         })
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
@@ -389,6 +424,12 @@ impl Scratch {
 
     /// Writes all that is in this file into `output`. This is the first
     /// moment `output` is opened.
+    ///
+    /// Opening it empties it. If the copy then fails (the disk is full: the
+    /// result needs its room twice until this is done), this file is the
+    /// only whole copy of the result, and with input and output the same
+    /// file, the only copy of anything. It is then kept, and the error
+    /// says where it is.
     fn copy_to(&mut self, output: &Path) -> Result<()> {
         self.file()
             .flush()
@@ -396,8 +437,19 @@ impl Scratch {
         self.rewind()?;
         let writing = || format!("writing {}", output.display());
         let mut target = File::create(output).with_context(writing)?;
-        std::io::copy(self.file(), &mut target).with_context(writing)?;
-        target.flush().with_context(writing)?;
+        let copied = std::io::copy(self.file(), &mut target)
+            .and_then(|_| target.flush())
+            .with_context(writing);
+        if copied.is_err() {
+            self.keep = true;
+            return copied.with_context(|| {
+                format!(
+                    "{} is not complete. The whole result is kept in {}",
+                    output.display(),
+                    self.path.display()
+                )
+            });
+        }
         Ok(())
     }
 }
@@ -406,7 +458,9 @@ impl Drop for Scratch {
     fn drop(&mut self) {
         // Closed first: a file that is open cannot be removed everywhere.
         self.file.take();
-        let _ = std::fs::remove_file(&self.path);
+        if !self.keep {
+            let _ = std::fs::remove_file(&self.path);
+        }
     }
 }
 

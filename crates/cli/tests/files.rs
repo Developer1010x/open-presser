@@ -381,3 +381,72 @@ fn a_pipe_can_be_compressed() {
     );
     assert!(Path::new("/dev/null").exists());
 }
+
+/// Some files say they are empty and are not: those under `/proc` are made
+/// as they are read. Such a file is compressed for what is in it.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_that_says_it_is_empty_is_read_all_the_same() {
+    let folder = folder("proc");
+    let (packed, back) = (folder.join("s.ppmo"), folder.join("s.txt"));
+    let source = Path::new("/proc/self/status");
+    assert_eq!(std::fs::metadata(source).unwrap().len(), 0);
+
+    assert!(
+        run(&["compress".as_ref(), source.as_ref(), packed.as_ref()])
+            .status
+            .success()
+    );
+    assert!(
+        run(&["decompress".as_ref(), packed.as_ref(), back.as_ref()])
+            .status
+            .success()
+    );
+    let text = std::fs::read_to_string(&back).unwrap();
+    assert!(text.contains("Name:\topenpresser"), "{text:?}");
+
+    // And a file that really is empty gives an archive of nothing.
+    let empty = folder.join("empty");
+    std::fs::write(&empty, b"").unwrap();
+    assert!(run(&["compress".as_ref(), empty.as_ref(), packed.as_ref()])
+        .status
+        .success());
+    assert!(
+        run(&["decompress".as_ref(), packed.as_ref(), back.as_ref()])
+            .status
+            .success()
+    );
+    assert_eq!(std::fs::metadata(&back).unwrap().len(), 0);
+    assert_eq!(names(&folder), ["empty", "s.ppmo", "s.txt"]);
+}
+
+/// A full disk as the output: the command fails and says so. (`/dev/full`
+/// takes no byte.) Nothing is left in the folder for temporary files.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_output_with_no_room_fails_and_says_so() {
+    let folder = folder("full");
+    let (plain, packed) = (folder.join("a.txt"), folder.join("a.ppmo"));
+    std::fs::write(&plain, text()).unwrap();
+    assert!(run(&["compress".as_ref(), plain.as_ref(), packed.as_ref()])
+        .status
+        .success());
+
+    for arguments in [
+        [
+            "decompress".as_ref(),
+            packed.as_os_str(),
+            Path::new("/dev/full").as_os_str(),
+        ],
+        [
+            "compress".as_ref(),
+            plain.as_os_str(),
+            Path::new("/dev/full").as_os_str(),
+        ],
+    ] {
+        let done = run(&arguments);
+        assert!(!done.status.success());
+        assert!(String::from_utf8_lossy(&done.stderr).contains("/dev/full"));
+    }
+    assert_eq!(names(&folder), ["a.ppmo", "a.txt"]);
+}

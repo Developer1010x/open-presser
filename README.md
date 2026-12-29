@@ -119,7 +119,10 @@ that fails has not touched the output; the output is written into, not
 replaced, so its permissions and links stay; and input and output may be the
 same file. It costs room on the disk for the result a second time while the
 command runs. That file is removed at the end; a command that is killed can
-leave one behind, named `.openpresser-<number>-<number>.tmp`.
+leave one behind, named `.openpresser-<number>-<number>.tmp`. If the last
+copy fails, because the disk filled up, that file is the whole result: it is
+kept, and the error says where it is. `decompress` to a device or a pipe
+writes straight to it.
 
 ## Library usage
 
