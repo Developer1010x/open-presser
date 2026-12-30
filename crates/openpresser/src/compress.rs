@@ -40,7 +40,14 @@ impl Default for CompressOptions {
 /// holds it, and every block length, in 32 bits. Anything else is
 /// [`EngineError::InvalidOptions`], and so is an input that would need more
 /// blocks than 32 bits can count. An archive is never written that the
-/// decoder would then refuse.
+/// format cannot hold.
+///
+/// That is not the same as "every reader takes it": a reader has limits of
+/// its own ([`DecodeLimits`](crate::DecodeLimits)). With a block size of a
+/// few bytes, an input of some megabytes becomes more than 2^20 blocks,
+/// which [`decompress`](crate::decompress) refuses by default;
+/// [`DecodeLimits::with_max_blocks`](crate::DecodeLimits::with_max_blocks)
+/// lifts that.
 pub fn compress(input: &[u8], opts: &CompressOptions) -> Result<Vec<u8>, EngineError> {
     if opts.block_size == 0 || opts.block_size as u64 > u64::from(u32::MAX) {
         return Err(EngineError::InvalidOptions);

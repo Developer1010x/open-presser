@@ -12,6 +12,7 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressStyle};
+use openpresser::format::{DIR_ENTRY_LEN, HEADER_BASE_LEN};
 use openpresser::{
     compress, compress_stream, decompress_stream, decompress_with_limits, ArchiveInfo,
     ArchiveReader, CompressOptions, DecodeLimits, EngineError,
@@ -137,7 +138,50 @@ fn read_input(path: &Path) -> Result<Vec<u8>> {
 
 // ── Compress ─────────────────────────────────────────────────────────────
 
+/// Whether `a` and `b` are one ordinary file, by whatever names: the same
+/// path, a link to it, or a second name of it (a hard link).
+fn same_file(a: &Path, b: &Path) -> bool {
+    let (Ok(about_a), Ok(about_b)) = (std::fs::metadata(a), std::fs::metadata(b)) else {
+        return false;
+    };
+    if !about_a.is_file() || !about_b.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        about_a.dev() == about_b.dev() && about_a.ino() == about_b.ino()
+    }
+    // Elsewhere a second name of a file is not seen, only the same path
+    // and links to it.
+    #[cfg(not(unix))]
+    {
+        matches!(
+            (std::fs::canonicalize(a), std::fs::canonicalize(b)),
+            (Ok(a), Ok(b)) if a == b
+        )
+    }
+}
+
+/// Refuses to write a result over the file it is made from.
+///
+/// The result is copied into the output at the end, and a copy can be cut
+/// short: the machine loses power, the command is killed. With another
+/// file as the output the input is still whole then. With the input itself
+/// as the output, nothing whole would be left under any name the user gave.
+fn refuse_same_file(input: &Path, output: &Path) -> Result<()> {
+    if same_file(input, output) {
+        anyhow::bail!(
+            "{} and {} are the same file. Give the output another name; nothing was changed",
+            input.display(),
+            output.display()
+        );
+    }
+    Ok(())
+}
+
 fn cmd_compress(input: &Path, output: &Path, block_kb: usize, depth: usize) -> Result<()> {
+    refuse_same_file(input, output)?;
     let opts = CompressOptions {
         // A size that does not fit is given as it is; the library refuses it.
         block_size: block_kb.saturating_mul(1024),
@@ -153,12 +197,16 @@ fn cmd_compress(input: &Path, output: &Path, block_kb: usize, depth: usize) -> R
     // long it is, and is believed unless it says it is empty: some files
     // that say so are not (those under `/proc` are made as they are read),
     // and an empty one costs nothing to copy.
-    let about = std::fs::metadata(input).with_context(reading)?;
-    let mut believe = about.is_file() && about.len() > 0;
+    //
+    // The length is asked of the file that was opened, not of its name: a
+    // name can be given to another file between the two.
+    let mut copy_first = false;
     let start = Instant::now();
 
     let (mut made, length, compressed) = loop {
         let mut source = File::open(input).with_context(reading)?;
+        let about = source.metadata().with_context(reading)?;
+        let believe = !copy_first && about.is_file() && about.len() > 0;
         // What is not believed (a pipe, `/dev/stdin`, and the files above)
         // is copied to a file of our own first, which is how its length is
         // learnt.
@@ -190,7 +238,7 @@ fn cmd_compress(input: &Path, output: &Path, block_kb: usize, depth: usize) -> R
             // A file that gave fewer bytes than it said it has: some do
             // (those under `/sys` say 4096 whatever they hold). It is read
             // again, this time copied first, for what is really in it.
-            Err(EngineError::LengthMismatch) if believe => believe = false,
+            Err(EngineError::LengthMismatch) if believe => copy_first = true,
             Err(error) => return Err(error).context("compression failed"),
         }
     };
@@ -210,6 +258,7 @@ fn cmd_compress(input: &Path, output: &Path, block_kb: usize, depth: usize) -> R
 }
 
 fn cmd_decompress(input: &Path, output: &Path) -> Result<()> {
+    refuse_same_file(input, output)?;
     let reading = || format!("reading {}", input.display());
     let source = File::open(input).with_context(reading)?;
     let length = source.metadata().with_context(reading)?.len();
@@ -431,13 +480,37 @@ fn cmd_info(input: &Path) -> Result<()> {
     let reader = ArchiveReader::with_limits(BufReader::new(source), &LIMITS)
         .context("not a valid PPMO archive")?;
     let info = reader.info();
-    // The directory says how long the archive is; a file must be that long.
-    // A pipe does not say how long it is, and is not asked.
-    if is_file && info.compressed_size != length {
+    // The directory says how long the archive is; the input must be that
+    // long. A file says how long it is. A pipe does not: what is left of it
+    // is read and counted (and not kept), up to one byte more than there
+    // should be, which is enough to know.
+    let length = if is_file {
+        length
+    } else {
+        let read_so_far =
+            HEADER_BASE_LEN as u64 + u64::from(info.block_count) * DIR_ENTRY_LEN as u64;
+        let should_be_left = info.compressed_size - read_so_far;
+        let left = std::io::copy(
+            &mut reader.into_inner().take(should_be_left.saturating_add(1)),
+            &mut std::io::sink(),
+        )
+        .with_context(|| format!("reading {}", input.display()))?;
+        read_so_far + left
+    };
+    if info.compressed_size != length {
         anyhow::bail!(
-            "not a valid PPMO archive: its directory describes {} bytes, and the file has {}",
+            "not a valid PPMO archive: its directory describes {} bytes, and {} {}",
             info.compressed_size,
-            length
+            if is_file {
+                "the file has"
+            } else {
+                "the input has"
+            },
+            if length > info.compressed_size {
+                "more".to_string()
+            } else {
+                length.to_string()
+            }
         );
     }
 
@@ -489,8 +562,8 @@ fn print_info(path: &str, info: &ArchiveInfo) {
 /// - the output is written into, not replaced, so its permissions, owner
 ///   and links are what they were.
 ///
-/// It also means the input is read once and to its end before the output
-/// is opened, so the two may be the same file, by any name.
+/// The input and the output may not be the same file: see
+/// `refuse_same_file`.
 ///
 /// The price is room on the disk for the result a second time while the
 /// run lasts, and the time to copy it.
@@ -591,22 +664,44 @@ impl Scratch {
     ///
     /// Opening it empties it. If the copy then fails (the disk is full: the
     /// result needs its room twice until this is done), this file is the
-    /// only whole copy of the result, and with input and output the same
-    /// file, the only copy of anything. It is then kept, and the error
-    /// says where it is.
+    /// only whole copy of the result. It is then kept, and the error says
+    /// where it is. The input is whole whatever happens: it is never the
+    /// same file as `output` (`refuse_same_file`).
     fn copy_to(&mut self, output: &Path) -> Result<()> {
         self.file()
             .flush()
             .with_context(|| format!("writing {}", self.path.display()))?;
         self.rewind()?;
-        let writing = || format!("writing {}", output.display());
-        let mut target = File::create(output).with_context(writing)?;
-        let copied = std::io::copy(self.file(), &mut target)
-            .and_then(|_| target.flush())
-            .with_context(writing);
+        let mut target =
+            File::create(output).with_context(|| format!("writing {}", output.display()))?;
+        let ordinary = !is_device_or_pipe(output);
+        let copied = std::io::copy(self.file(), &mut target).and_then(|_| {
+            // Until the system says the bytes are on the disk, this file is
+            // still the only copy that is sure. An error that comes late (a
+            // disk over the network, a quota) comes here. A device or a
+            // pipe has no disk to ask.
+            if ordinary {
+                target.sync_all()
+            } else {
+                target.flush()
+            }
+        });
+        self.after_copy(output, ordinary, copied)
+    }
+
+    /// What follows from how the copy into `output` went: if it failed and
+    /// `output` is an ordinary file, this file is kept and the error says
+    /// where it is.
+    fn after_copy(
+        &mut self,
+        output: &Path,
+        ordinary: bool,
+        copied: std::io::Result<()>,
+    ) -> Result<()> {
+        let copied = copied.with_context(|| format!("writing {}", output.display()));
         // A device or a pipe had nothing in it to lose, and the input is
         // still there: nothing to keep for.
-        if copied.is_err() && !is_device_or_pipe(output) {
+        if copied.is_err() && ordinary {
             self.keep = true;
             return copied.with_context(|| {
                 format!(
@@ -641,4 +736,65 @@ fn progress_bar(len: u64, msg: &'static str) -> ProgressBar {
     );
     pb.set_message(msg);
     pb
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A folder of this test's own, empty, among the temporary files.
+    fn folder(name: &str) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("openpresser-unit-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn failed() -> std::io::Result<()> {
+        Err(std::io::Error::other("no room"))
+    }
+
+    /// The copy into an ordinary file failed part of the way: the file to
+    /// work in is the only whole copy of the result. It is still there
+    /// after the run, with everything in it, and the error names it.
+    #[test]
+    fn a_result_that_could_not_be_copied_out_is_kept() {
+        let folder = folder("kept");
+        let output = folder.join("out.bin");
+        std::fs::write(&output, b"half a res").unwrap();
+
+        let mut made = Scratch::near(&output).unwrap();
+        made.file().write_all(b"the whole result").unwrap();
+        let kept_at = made.path.clone();
+        let error = made.after_copy(&output, true, failed()).unwrap_err();
+        let said = format!("{error:#}");
+        assert!(said.contains(&kept_at.display().to_string()), "{said}");
+        assert!(said.contains("is not complete"), "{said}");
+        drop(made);
+        assert_eq!(std::fs::read(&kept_at).unwrap(), b"the whole result");
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// A copy that worked, and a failed copy into a device or a pipe (which
+    /// had nothing in it to lose): the file to work in is removed.
+    #[test]
+    fn a_file_to_work_in_is_removed_when_it_is_not_the_only_copy() {
+        let folder = folder("removed");
+        let output = folder.join("out.bin");
+
+        let mut made = Scratch::near(&output).unwrap();
+        let path = made.path.clone();
+        made.after_copy(&output, true, Ok(())).unwrap();
+        drop(made);
+        assert!(!path.exists());
+
+        let mut made = Scratch::near(&output).unwrap();
+        let path = made.path.clone();
+        assert!(made.after_copy(&output, false, failed()).is_err());
+        drop(made);
+        assert!(!path.exists());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
 }

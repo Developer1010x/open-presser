@@ -218,6 +218,16 @@ impl<W: Write + Seek> ArchiveWriter<W> {
             }
             self.inner.write_all(&bytes)?;
         }
+        // The directory must have landed in the room kept for it. On an
+        // output that puts every write at its end whatever was sought (a
+        // file opened to append), it has not: the output is not an archive.
+        if self.inner.stream_position()? != self.start + blocks_start(self.directory.len() as u32) {
+            return Err(EngineError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "the output does not write where it was told to: \
+                 an archive cannot be written to a file opened to append",
+            )));
+        }
         self.inner.seek(SeekFrom::Start(end))?;
         self.inner.flush()?;
         Ok(self.inner)
