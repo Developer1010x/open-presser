@@ -56,8 +56,10 @@ crates/
   weissman/     Weissman-score benchmark vs. gzip + zstd
   cli/          `openpresser` command-line front-end
 docs/           Requirements and design notes
-testdata/      Sample inputs used by the tests (`dickens.txt`) and ad-hoc
-               benchmarks (`random.bin`)
+testdata/       Sample inputs used by the tests (`dickens.txt`), ad-hoc
+                benchmarks (`random.bin`), kept archives (`golden/`) and
+                test vectors of the format (`vectors/`)
+scripts/        A reference decoder written from docs/FORMAT.md
 ```
 
 ## Building
@@ -257,20 +259,28 @@ the input.
 
 ## Limitations
 
-- The decoder checks everything it reads, and has been fuzzed for an hour on
-  each of five targets with no finding, both for format version 1 and, on
-  30 December 2026, for version 2 ([docs/FUZZING.md](docs/FUZZING.md)).
-  That is evidence, not proof. For archives from somebody else, set
-  `DecodeLimits`.
-- A valid archive can expand a great deal: a packed block can stand for
-  about a thousand times its own length. Set `DecodeLimits` for input from
-  somebody else.
-- With the default 64 KiB blocks, archives of text and source code are 4 to
-  7 percent larger than `gzip -6` makes them, and decoding is slower than
-  gzip's ([docs/BENCH.md](docs/BENCH.md)). Every block starts with nothing to
-  copy from; larger blocks (`--block-kb 256`) close most of the gap in size.
+- **No protection against tampering.** CRC32 finds accidental damage. Anyone
+  who can change an archive can change its checksums with it, and the block
+  directory has no checksum of its own. Sign or encrypt outside the format.
+- **Input from somebody else needs limits.** A packed block can stand for about
+  a thousand times its own length, so set `DecodeLimits`. A block of format
+  version 1 is decoded through a list of tokens several times its size.
+- The decoder has been fuzzed for an hour on each of five targets with no
+  finding, both for format version 1 and, on 30 December 2026, for version 2
+  ([docs/FUZZING.md](docs/FUZZING.md)). That is evidence, not proof.
+- **Size and speed.** With the default 64 KiB blocks, archives of text and
+  source code are 4 to 7 percent larger than `gzip -6` makes them, and
+  decoding is slower than gzip's ([docs/BENCH.md](docs/BENCH.md)). Every block
+  starts with nothing to copy from; larger blocks (`--block-kb 256`) close most
+  of the gap in size.
+- **Streams need the length and a seekable output.** `ArchiveWriter` is told
+  the input's length at the start and fills in the block directory at the end.
+  It compresses on one thread. For a pipe of unknown length, use `Encoder` and
+  a framing of your own.
+- An archive holds one input, with no file names, times or permissions.
 - A block size must be between 1 byte and 4 GiB less one byte: the header
   holds it in 32 bits. `compress` refuses anything else.
+- This is a 0.x library: the Rust API may change between minor versions.
 
 ## Testing & benchmarks
 
@@ -282,8 +292,9 @@ cargo bench -p openpresser                         # criterion micro-benchmarks
 
 The tests read `testdata/dickens.txt` from the repository and fail when it
 is missing. CI (`.github/workflows/ci.yml`) runs formatting, clippy, the
-tests on Linux, macOS and Windows, a `cargo check` on Rust 1.88, a check
-that the library crate does not print, and one minute of fuzzing for each
+tests on Linux, macOS and Windows, a `cargo check` on Rust 1.88,
+`cargo deny check`, the reference decoder, a check that the library crate does
+not print, and one minute of fuzzing for each
 target. How to fuzz for longer, and what the runs so far found, is in
 [docs/FUZZING.md](docs/FUZZING.md).
 
@@ -293,6 +304,8 @@ target. How to fuzz for longer, and what the runs so far found, is in
 - [Design](docs/DESIGN.md)
 - [Format](docs/FORMAT.md)
 - [Fuzzing](docs/FUZZING.md)
+- [Changelog](CHANGELOG.md)
+- [Security](SECURITY.md)
 - [How PPMO compares with gzip and zstd](docs/BENCH.md)
 
 ## Licence

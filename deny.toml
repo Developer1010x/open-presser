@@ -1,0 +1,28 @@
+# Checked by `cargo deny check`: known advisories, licences, and where the
+# dependencies come from.
+
+[graph]
+all-features = true
+
+[advisories]
+# An unmaintained crate is an error when we depend on it directly. One that
+# comes in through another crate is not ours to replace.
+unmaintained = "workspace"
+yanked = "deny"
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    # unicode-ident
+    "Unicode-3.0",
+]
+
+[bans]
+multiple-versions = "warn"
+# The workspace members depend on each other by path alone.
+wildcards = "allow"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

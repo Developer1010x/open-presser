@@ -9,6 +9,9 @@ repository.workspace   = true
 readme       = "../../README.md"
 keywords     = ["compression", "lossless", "huffman", "lz77"]
 categories   = ["compression"]
+# It replays the fuzz inputs with code from `fuzz/`, which is a workspace of
+# its own and so is not part of the package.
+exclude      = ["tests/fuzz_inputs.rs"]
 
 [features]
 default  = ["parallel"]
