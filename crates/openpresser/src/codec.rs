@@ -192,9 +192,17 @@ impl Encoder {
 
 /// Restores blocks, one after another, in memory taken once.
 ///
-/// Every input is answered with `Ok` or `Err`, as
-/// [`decompress`](crate::decompress) answers: the same checks are made, in
-/// the same order.
+/// Every input is answered with `Ok` or `Err`: no input makes a call panic,
+/// loop without end, or take memory beyond `expected_len` plus working
+/// memory of about the same.
+///
+/// The checks are those of the block itself. The caller is responsible for
+/// the invariants of whatever frames it: in an archive, a packed block is
+/// strictly shorter than its data (otherwise the writer stores it), and
+/// [`decompress`](crate::decompress) enforces that; a direct call to
+/// `decompress_block(BlockKind::Packed, ...)` does not, because
+/// [`Encoder::pack_block`] is also called for input a block would not
+/// shrink, and the two together must agree.
 pub struct Decoder {
     table: HuffmanTable,
     lengths_map: Vec<u8>,

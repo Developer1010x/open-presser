@@ -195,8 +195,11 @@ ArchiveReader::new(&archive[..]).unwrap().read_to_end(&mut back).unwrap();
 assert_eq!(back, plain);
 ```
 
-These write and read the same archives as `compress` and `decompress`, byte
-for byte. `compress_stream` and `decompress_stream` do the loop for you.
+These write and read the same archives as `compress` and `decompress` (the
+flag in the header that says whether `compress` ran on several threads
+differs, and the header CRC with it; every other byte is the same, and both
+archives decode to the same plain bytes). `compress_stream` and
+`decompress_stream` do the loop for you.
 
 A reader takes its input to be the archive and nothing else, and reads to
 its end to make sure. For a connection that stays open or carries more after

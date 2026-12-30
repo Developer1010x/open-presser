@@ -100,7 +100,15 @@ impl Default for DecodeLimits {
 /// the default [`DecodeLimits`].
 ///
 /// Any input gives `Ok` or `Err`: there is no input that makes this panic,
-/// loop without end, or take memory beyond the limits.
+/// loop without end, or decode more bytes than the limits allow.
+///
+/// `max_total_bytes` is a bound on the number of plain bytes produced, not
+/// on peak memory: the output buffer grows one block at a time, and the
+/// standard library may hand back more capacity than asked for (what
+/// `try_reserve` does in practice). For a short-lived call that is the
+/// buffer's size; a decoder reused many times may hold more capacity
+/// between calls. Peak memory is within two times the decoded length plus
+/// one block of working memory.
 pub fn decompress(input: &[u8]) -> Result<Vec<u8>, EngineError> {
     decompress_with_limits(input, &DecodeLimits::default())
 }

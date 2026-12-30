@@ -4,8 +4,13 @@
 //! [`compress`](crate::compress) and [`decompress`](crate::decompress) hold
 //! the whole input and the whole output. [`ArchiveWriter`] and
 //! [`ArchiveReader`] hold one block, its coded form, and the block
-//! directory (12 bytes for a block), however long the archive is. They read
-//! and write the same archives, byte for byte.
+//! directory (12 bytes for a block), however long the archive is.
+//!
+//! The coded bytes an [`ArchiveWriter`] and [`compress`] put out are the
+//! same, except that [`compress`] marks the parallel flag in the header
+//! when it was built with that feature (and the header CRC changes with
+//! it): the writer does not, because it codes blocks one at a time. Both
+//! archives decode to the same plain bytes.
 //!
 //! ```
 //! use std::io::{Cursor, Read, Write};

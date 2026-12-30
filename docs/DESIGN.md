@@ -130,9 +130,10 @@ before. A code is written with its most significant bit first.
 A table may leave bit patterns without a code (such bits in a block are an
 error); it may not have more codes than their lengths have room for (the sum
 of 2^(15 − length) over its codes is at most 2^15). The end symbol must have
-a code. A block with no copy in it has no distance symbol at all. A bit set
-in the unused last 2 bits of a map, a code length of 0, and a left-over half
-byte that is not 0 are errors.
+a code. A writer of a block with no copy in it writes no distance symbol at
+all; a reader accepts a distance table with codes that are never used. A bit
+set in the unused last 2 bits of a map, a code length of 0, and a left-over
+half byte that is not 0 are errors.
 
 Literal/length symbols: 0–255 are literal bytes, 256 ends the block, and
 257–285 are length slots. A length slot is followed by its extra bits, then a
@@ -145,8 +146,8 @@ a reader also takes it written as slot 284 with all five extra bits set.
 
 A copy must start inside what the block has made so far, and the block must
 make exactly the length its directory entry gives. After the end symbol only
-the padding of the last byte may follow: fewer than 8 bits. A writer sets
-them to 0; a reader does not look at them.
+the padding of the last byte may follow: fewer than 8 bits, each one 0.
+Non-zero padding is an error.
 
 ### Version 1
 
