@@ -266,7 +266,8 @@ the input.
 ## Limitations
 
 - The decoder checks everything it reads, and has been fuzzed for an hour on
-  each of five targets with no finding ([docs/FUZZING.md](docs/FUZZING.md)).
+  each of five targets with no finding, both for format version 1 and, on
+  30 December 2026, for version 2 ([docs/FUZZING.md](docs/FUZZING.md)).
   That is evidence, not proof. For archives from somebody else, set
   `DecodeLimits`.
 - A valid archive can expand a great deal: a packed block can stand for

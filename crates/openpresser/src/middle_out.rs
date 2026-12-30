@@ -1,5 +1,6 @@
-//! PPMO's "middle-out" split: pick a pivot inside a block and tokenise the
-//! two parts independently.
+//! Format version 1 only: PPMO's "middle-out" split. Pick a pivot inside a
+//! block and tokenise the two parts independently. Version 2 codes a block
+//! as one stream and does not use this module.
 //!
 //! 1. [`find_pivot_with`] scans the block at a stride of 64 bytes and scores each
 //!    candidate by how much LZ matching a window of up to 512 bytes around it
