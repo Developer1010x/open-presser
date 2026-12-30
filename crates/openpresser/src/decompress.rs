@@ -2,7 +2,7 @@
 
 use crate::{
     codec::Decoder,
-    format::{crc32, read_header, PpmoHeader},
+    format::{crc32, parse_base, read_header, PpmoHeader, HEADER_BASE_LEN},
     EngineError,
 };
 
@@ -38,8 +38,13 @@ impl DecodeLimits {
     /// with a struct literal, but can call this `const fn` in a `const`
     /// item.
     ///
-    /// The number of blocks is bounded at [`Self::DEFAULT_MAX_BLOCKS`];
-    /// [`with_max_blocks`](Self::with_max_blocks) sets another bound.
+    /// The number of blocks is bounded too, at [`Self::DEFAULT_MAX_BLOCKS`]
+    /// (2^20), whatever the two bounds given here are: an archive with more
+    /// blocks than that is refused with [`EngineError::LimitExceeded`], even
+    /// by `new(usize::MAX, u64::MAX)`. It is reached only with blocks far
+    /// smaller than the usual 64 KiB (2^20 blocks of that size are 64 GiB).
+    /// [`with_max_blocks`](Self::with_max_blocks) sets another bound, and
+    /// [`UNLIMITED`](Self::UNLIMITED) has none.
     pub const fn new(max_block_bytes: usize, max_total_bytes: u64) -> Self {
         Self {
             max_block_bytes,
@@ -142,8 +147,13 @@ pub(crate) fn for_each_block(
     limits: &DecodeLimits,
     mut on_block: impl FnMut(&[u8]) -> Result<(), EngineError>,
 ) -> Result<(), EngineError> {
+    // The limits are asked first, of the first 26 bytes alone: the
+    // directory is neither read nor given memory for an archive they refuse.
+    let Some(base) = input.first_chunk::<HEADER_BASE_LEN>() else {
+        return Err(EngineError::Truncated);
+    };
+    limits.check(&parse_base(base)?)?;
     let (header, directory, mut data_offset) = read_header(input)?;
-    limits.check(&header)?;
 
     let mut decoder = Decoder::new();
     let mut raw = Vec::new();

@@ -60,29 +60,33 @@ fn there_and_back_leaves_only_the_files_asked_for() {
     assert_eq!(names(&folder), ["a.ppmo", "a.txt", "b.txt"]);
 }
 
-/// `compress a a` once read all of `a` and then wrote over it. It must not
-/// now empty `a` before reading it.
+/// `compress a a` and `decompress a a` are refused, and `a` is as it was.
+///
+/// The result is copied into the output at the end. If that copy is cut
+/// short (the command is killed, the power goes), the input is the whole
+/// copy that is left, unless the output IS the input.
 #[test]
-fn a_file_can_be_compressed_onto_itself() {
+fn the_input_as_the_output_is_refused() {
     let folder = folder("onto-itself");
     let file = folder.join("notes.txt");
     std::fs::write(&file, text()).unwrap();
 
     let done = run(&["compress".as_ref(), file.as_ref(), file.as_ref()]);
-    assert!(
-        done.status.success(),
-        "{}",
-        String::from_utf8_lossy(&done.stderr)
-    );
-    let packed = std::fs::read(&file).unwrap();
-    assert!(packed.starts_with(b"PPMO") && packed.len() < text().len());
+    assert!(!done.status.success());
+    let said = String::from_utf8_lossy(&done.stderr);
+    assert!(said.contains("are the same file"), "{said}");
+    assert!(std::fs::read(&file).unwrap() == text());
 
-    // And back onto itself.
-    assert!(run(&["decompress".as_ref(), file.as_ref(), file.as_ref()])
+    // The same for an archive onto itself.
+    let packed = folder.join("notes.ppmo");
+    assert!(run(&["compress".as_ref(), file.as_ref(), packed.as_ref()])
         .status
         .success());
-    assert!(std::fs::read(&file).unwrap() == text());
-    assert_eq!(names(&folder), ["notes.txt"]);
+    let before = std::fs::read(&packed).unwrap();
+    let done = run(&["decompress".as_ref(), packed.as_ref(), packed.as_ref()]);
+    assert!(!done.status.success());
+    assert!(std::fs::read(&packed).unwrap() == before);
+    assert_eq!(names(&folder), ["notes.ppmo", "notes.txt"]);
 }
 
 /// A command that fails leaves a file that was at the output's place as it
@@ -311,19 +315,20 @@ fn an_output_that_is_a_link_is_written_through() {
     );
     assert_eq!(names(&inner), ["made.txt", "real.txt"]);
 
-    // The input reached through a link to the output is the same file too.
+    // The input reached through a link to the output is the same file
+    // too: refused, and the file is as it was.
     let again = folder.join("again");
     std::os::unix::fs::symlink(&real, &again).unwrap();
-    assert!(run(&["compress".as_ref(), again.as_ref(), real.as_ref()])
-        .status
-        .success());
-    assert!(run(&["decompress".as_ref(), real.as_ref(), again.as_ref()])
-        .status
-        .success());
-    assert!(std::fs::read(&real).unwrap() == text());
+    for (input, output) in [(&again, &real), (&real, &again)] {
+        let done = run(&["compress".as_ref(), input.as_ref(), output.as_ref()]);
+        assert!(!done.status.success());
+        assert!(String::from_utf8_lossy(&done.stderr).contains("are the same file"));
+        assert!(std::fs::read(&real).unwrap() == text());
+    }
 }
 
-/// Two names of one file (hard links): the same file, by either name.
+/// Two names of one file (hard links) are the same file, by either name:
+/// refused, and both names still hold what they held.
 #[cfg(unix)]
 #[test]
 fn two_names_of_one_file_are_the_same_file() {
@@ -332,15 +337,14 @@ fn two_names_of_one_file_are_the_same_file() {
     std::fs::write(&one, text()).unwrap();
     std::fs::hard_link(&one, &other).unwrap();
 
-    assert!(run(&["compress".as_ref(), one.as_ref(), other.as_ref()])
-        .status
-        .success());
-    let packed = std::fs::read(&one).unwrap();
-    assert!(packed.starts_with(b"PPMO") && packed == std::fs::read(&other).unwrap());
-    assert!(run(&["decompress".as_ref(), other.as_ref(), one.as_ref()])
-        .status
-        .success());
+    for command in ["compress", "decompress"] {
+        let done = run(&[command.as_ref(), one.as_ref(), other.as_ref()]);
+        assert!(!done.status.success());
+        assert!(String::from_utf8_lossy(&done.stderr).contains("are the same file"));
+    }
+    assert!(std::fs::read(&one).unwrap() == text());
     assert!(std::fs::read(&other).unwrap() == text());
+    assert_eq!(names(&folder), ["one", "other"]);
 }
 
 /// An input that does not say how long it is: read whole, then compressed.
@@ -477,4 +481,65 @@ fn an_output_with_no_room_fails_and_says_so() {
         .filter(|name| name.starts_with(".openpresser-") && name.ends_with(".tmp"))
         .collect();
     assert!(left.is_empty(), "left behind: {left:?}");
+}
+
+/// `info` reads the header and the directory, and no block. An archive
+/// that is cut short, or has more after its end, is still found out: a
+/// file says how long it is, and a pipe is read to its end and counted.
+#[cfg(unix)]
+#[test]
+fn info_on_a_pipe_sees_an_archive_that_is_cut_short() {
+    use std::process::Stdio;
+
+    let folder = folder("info-pipe");
+    let (plain, packed) = (folder.join("a.txt"), folder.join("a.ppmo"));
+    std::fs::write(&plain, text()).unwrap();
+    assert!(run(&["compress".as_ref(), plain.as_ref(), packed.as_ref()])
+        .status
+        .success());
+    let archive = std::fs::read(&packed).unwrap();
+
+    let info_of = |bytes: &[u8]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_openpresser"))
+            .args(["info", "/dev/stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        {
+            use std::io::Write;
+            // The program may stop reading before all is sent.
+            let _ = child.stdin.take().unwrap().write_all(bytes);
+        }
+        child.wait_with_output().unwrap()
+    };
+
+    let whole = info_of(&archive);
+    assert!(
+        whole.status.success(),
+        "{}",
+        String::from_utf8_lossy(&whole.stderr)
+    );
+
+    // Cut inside the blocks: the header and the directory are whole.
+    let cut = info_of(&archive[..archive.len() - 5]);
+    assert!(!cut.status.success());
+    assert!(String::from_utf8_lossy(&cut.stderr).contains("not a valid PPMO archive"));
+
+    let mut longer = archive.clone();
+    longer.extend_from_slice(b"more");
+    let more = info_of(&longer);
+    assert!(!more.status.success());
+    assert!(String::from_utf8_lossy(&more.stderr).contains("not a valid PPMO archive"));
+
+    // The same three as files.
+    let (short_file, long_file) = (folder.join("short.ppmo"), folder.join("long.ppmo"));
+    std::fs::write(&short_file, &archive[..archive.len() - 5]).unwrap();
+    std::fs::write(&long_file, &longer).unwrap();
+    assert!(run(&["info".as_ref(), packed.as_ref()]).status.success());
+    assert!(!run(&["info".as_ref(), short_file.as_ref()])
+        .status
+        .success());
+    assert!(!run(&["info".as_ref(), long_file.as_ref()]).status.success());
 }

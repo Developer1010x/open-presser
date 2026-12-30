@@ -115,14 +115,27 @@ nothing. `bench` and `score` read the file whole.
 
 `compress` and `decompress` do their work in a file of their own, beside the
 output, and copy the result into the output only when it is whole. A command
-that fails has not touched the output; the output is written into, not
-replaced, so its permissions and links stay; and input and output may be the
-same file. It costs room on the disk for the result a second time while the
-command runs. That file is removed at the end; a command that is killed can
-leave one behind, named `.openpresser-<number>-<number>.tmp`. If the last
-copy fails, because the disk filled up, that file is the whole result: it is
-kept, and the error says where it is. `decompress` to a device or a pipe
-writes straight to it.
+that fails has not touched the output; and the output is written into, not
+replaced, so its permissions and links stay. It costs room on the disk for
+the result a second time while the command runs. `decompress` to a device or
+a pipe writes straight to it.
+
+The input and the output may not be the same file, by any name (the same
+path, a link, a second name of the file): the command refuses and changes
+nothing. On Windows a second name of a file (a hard link) is not seen.
+
+The last step, the copy into the output, is not done in one stroke. What is
+true if it is cut short:
+
+- **The copy fails** (the disk filled up): the file the work was done in is
+  the whole result. It is kept, and the error says where it is.
+- **The command is killed, or the power goes, during the copy**: the output
+  is incomplete. The input is whole, since it is never the output, and the
+  file the work was done in is still there, named
+  `.openpresser-<number>-<number>.tmp`, beside the output; nothing removes
+  it or says so. Run the command again.
+- When the copy is done, the command waits until the system says the bytes
+  are on the disk before it removes its own file.
 
 ## Library usage
 

@@ -5,8 +5,8 @@ use std::io::{Cursor, Read, Seek, SeekFrom, Write};
 
 use openpresser::format::{crc32, write_header, BlockEntry, PpmoHeader};
 use openpresser::{
-    compress, compress_stream, decompress_stream, decompress_with_limits, ArchiveReader,
-    ArchiveWriter, CompressOptions, DecodeLimits, EngineError,
+    compress, compress_stream, decompress, decompress_stream, decompress_with_limits,
+    verify_with_limits, ArchiveReader, ArchiveWriter, CompressOptions, DecodeLimits, EngineError,
 };
 
 fn options(block_size: usize) -> CompressOptions {
@@ -477,4 +477,161 @@ fn a_writer_whose_output_failed_stays_failed() {
     let mut writer = ArchiveWriter::new(output, 900, &options(1000)).unwrap();
     writer.write_all(&plain[..900]).unwrap();
     assert!(matches!(writer.finish(), Err(EngineError::Io(_))));
+}
+
+/// A file opened to append puts every write at its end, wherever the
+/// writer went to first. The directory then lands after the blocks and the
+/// room kept for it stays empty: not an archive. The writer must say so,
+/// and not hand it back as done.
+#[test]
+fn a_writer_refuses_an_output_that_only_appends() {
+    let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("stream-append.ppmo");
+    let _ = std::fs::remove_file(&path);
+    std::fs::write(&path, b"").unwrap();
+    let plain = text(5000);
+
+    let output = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    let done = compress_stream(&plain[..], plain.len() as u64, output, &options(1024));
+    assert!(
+        matches!(&done, Err(EngineError::Io(error)) if error.kind() == std::io::ErrorKind::InvalidInput),
+        "{done:?}"
+    );
+
+    // The same file opened to write takes the archive.
+    let output = std::fs::File::create(&path).unwrap();
+    compress_stream(&plain[..], plain.len() as u64, output, &options(1024)).unwrap();
+    assert!(decompress(&std::fs::read(&path).unwrap()).unwrap() == plain);
+    let _ = std::fs::remove_file(&path);
+}
+
+/// An input that gives what it has a few bytes at a time, and now and then
+/// says it was interrupted, as a pipe or a socket does.
+struct Halting<'a> {
+    data: &'a [u8],
+    calls: usize,
+}
+
+impl Read for Halting<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.calls += 1;
+        if self.calls.is_multiple_of(3) {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        let now = buf.len().min(self.data.len()).min(1 + self.calls % 5);
+        buf[..now].copy_from_slice(&self.data[..now]);
+        self.data = &self.data[now..];
+        Ok(now)
+    }
+}
+
+/// Reads that come short and reads that are interrupted change nothing:
+/// the header, the directory, the blocks and the data to compress are all
+/// asked for again until they are whole.
+#[test]
+fn short_and_interrupted_reads_change_nothing() {
+    let plain = text(3000);
+    let archive = compress(&plain, &options(700)).unwrap();
+    let halting = |data| Halting { data, calls: 0 };
+
+    // Compressing from such an input makes the same archive.
+    let mut made = Cursor::new(Vec::new());
+    compress_stream(
+        halting(&plain[..]),
+        plain.len() as u64,
+        &mut made,
+        &options(700),
+    )
+    .unwrap();
+    assert!(made.into_inner() == archive);
+
+    // Reading an archive from one gives the same bytes: all at once,
+    let mut out = Vec::new();
+    decompress_stream(halting(&archive[..]), &mut out, &DecodeLimits::UNLIMITED).unwrap();
+    assert!(out == plain);
+    // and through a reader, whose own `read` passes an interruption on to
+    // the caller, as `Read` allows; asked again, it goes on where it was.
+    // The header and the directory are read in `with_limits`.
+    let mut reader =
+        ArchiveReader::with_limits(halting(&archive[..]), &DecodeLimits::UNLIMITED).unwrap();
+    let mut out = Vec::new();
+    // `read_to_end` asks again after an interruption.
+    reader.read_to_end(&mut out).unwrap();
+    assert!(out == plain);
+
+    // Cut short, the same input is an archive cut short, at every length.
+    for cut in [0, 10, 25, 26, 40, archive.len() - 1] {
+        let mut out = Vec::new();
+        assert!(matches!(
+            decompress_stream(halting(&archive[..cut]), &mut out, &DecodeLimits::UNLIMITED),
+            Err(EngineError::Truncated)
+        ));
+    }
+}
+
+/// `compress` with `parallel: true` (its default) says so in the header's
+/// flags; a writer compresses blocks one after another and says that. So
+/// the two archives of the same input differ in that one bit and in the
+/// header's checksum over it, and in nothing else.
+#[test]
+fn a_writer_and_compress_with_threads_differ_only_in_the_flag() {
+    let plain = text(200_000);
+    let with_threads = CompressOptions {
+        parallel: true,
+        ..options(65536)
+    };
+    let from_compress = compress(&plain, &with_threads).unwrap();
+    let mut from_writer = Cursor::new(Vec::new());
+    compress_stream(
+        &plain[..],
+        plain.len() as u64,
+        &mut from_writer,
+        &with_threads,
+    )
+    .unwrap();
+    let from_writer = from_writer.into_inner();
+
+    assert_eq!(from_compress[5], 1);
+    assert_eq!(from_writer[5], 0);
+    assert!(from_compress[..5] == from_writer[..5]);
+    assert!(from_compress[6..22] == from_writer[6..22]);
+    assert!(from_compress[26..] == from_writer[26..]);
+}
+
+/// An archive the limits refuse is refused as that, by both ways in, even
+/// when its directory is damaged as well: the limits are asked of the
+/// header before the directory is looked at.
+#[test]
+fn the_limits_are_asked_before_the_directory_on_both_ways_in() {
+    let plain = text(100);
+    let mut archive = compress(&plain, &options(10)).unwrap();
+    // A byte of the first directory entry.
+    archive[30] = 9;
+    let limits = DecodeLimits::new(1 << 20, u64::MAX).with_max_blocks(5);
+
+    assert!(matches!(
+        decompress_with_limits(&archive, &limits),
+        Err(EngineError::LimitExceeded)
+    ));
+    assert!(matches!(
+        verify_with_limits(&archive, &limits),
+        Err(EngineError::LimitExceeded)
+    ));
+    let mut out = Vec::new();
+    assert!(matches!(
+        decompress_stream(&archive[..], &mut out, &limits),
+        Err(EngineError::LimitExceeded)
+    ));
+    // Within the limits, the damage is what is found.
+    let wide = DecodeLimits::UNLIMITED;
+    assert!(matches!(
+        decompress_with_limits(&archive, &wide),
+        Err(EngineError::InvalidHeader)
+    ));
+    assert!(matches!(
+        decompress_stream(&archive[..], &mut out, &wide),
+        Err(EngineError::InvalidHeader)
+    ));
 }

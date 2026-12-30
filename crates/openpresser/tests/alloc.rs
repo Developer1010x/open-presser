@@ -126,4 +126,28 @@ fn a_block_is_refused_without_taking_the_memory_it_claims() {
         "one request of {largest} bytes for an input of {} bytes",
         archive.len()
     );
+
+    // 3. A header that says a million blocks follow, within the default
+    // limits, and then nothing: 26 bytes in all. Their directory would be
+    // 12 MB. No memory is taken for it on the header's word, by either way
+    // in. Allowed: 64 KiB (a reader's own buffers are a few kilobytes).
+    let header = PpmoHeader {
+        version: openpresser::format::VERSION,
+        flags: 0,
+        block_count: 1_000_000,
+        original_size: 1_000_000,
+        block_size: 1,
+    };
+    let archive = write_header(&header, &[]);
+    assert_eq!(archive.len(), 26);
+
+    let (answer, largest) = largest_request(&archive, &DecodeLimits::default());
+    assert!(matches!(answer, Err(EngineError::Truncated)));
+    assert!(largest < 64 * 1024, "one request of {largest} bytes");
+
+    LARGEST.store(0, Ordering::Relaxed);
+    let reader = openpresser::ArchiveReader::new(&archive[..]);
+    let largest = LARGEST.load(Ordering::Relaxed);
+    assert!(matches!(reader, Err(EngineError::Truncated)));
+    assert!(largest < 64 * 1024, "one request of {largest} bytes");
 }
