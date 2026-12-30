@@ -13,7 +13,8 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressStyle};
 use openpresser::{
-    compress_stream, decompress_stream, ArchiveInfo, ArchiveReader, CompressOptions, DecodeLimits,
+    compress, compress_stream, decompress_stream, decompress_with_limits, ArchiveInfo,
+    ArchiveReader, CompressOptions, DecodeLimits,
 };
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
@@ -144,7 +145,7 @@ fn cmd_compress(input: &Path, output: &Path, block_kb: usize, depth: usize) -> R
         parallel: false,
     };
     // Options the library refuses are refused before anything is read.
-    openpresser::compress(&[], &opts).context("compression failed")?;
+    compress(&[], &opts).context("compression failed")?;
 
     let reading = || format!("reading {}", input.display());
     let mut source = File::open(input).with_context(reading)?;
