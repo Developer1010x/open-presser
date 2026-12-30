@@ -44,23 +44,9 @@ them.
 
 ### File format
 
-```
-0    4   Magic b"PPMO"
-4    1   Version (0x02; 0x01 is still read)
-5    1   Flags  (bit0 = parallel)
-6    4   u32 LE block count
-10   8   u64 LE original size
-18   4   u32 LE block size
-22   4   u32 LE CRC32 of header bytes 0..22
-26  N×12 Block directory: (compressed_len u32, uncompressed_len u32, crc32 u32)
- —    —  Block payloads (concatenated)
-```
-
-In version 2 each payload starts with one byte: `0`, the block's bytes follow
-as they are; `1`, the block is packed.
-
-The byte-level layout of a block payload is described in
-[docs/DESIGN.md](docs/DESIGN.md#container-format).
+A `PPMO` header of 26 bytes, a block directory of 12 bytes a block, then the
+block payloads. The byte layout of both versions is in
+[docs/FORMAT.md](docs/FORMAT.md).
 
 ## Project layout
 
@@ -302,6 +288,7 @@ target. How to fuzz for longer, and what the runs so far found, is in
 
 - [Requirements](docs/REQUIREMENTS.md)
 - [Design](docs/DESIGN.md)
+- [Format](docs/FORMAT.md)
 - [Fuzzing](docs/FUZZING.md)
 - [How PPMO compares with gzip and zstd](docs/BENCH.md)
 
