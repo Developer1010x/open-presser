@@ -220,6 +220,13 @@ pub(crate) fn parse_base(base: &[u8; HEADER_BASE_LEN]) -> Result<PpmoHeader, Eng
     if block_size == 0 {
         return Err(EngineError::InvalidHeader);
     }
+    // Version 2 reserves every flag bit above bit 0: a later feature that
+    // changes how an archive reads will set one of them, and this reader is
+    // right to refuse that archive rather than guess. Version 1 kept this
+    // byte open, so its archives are read as before.
+    if version == VERSION_2 && flags & !FLAG_PARALLEL != 0 {
+        return Err(EngineError::InvalidHeader);
+    }
     Ok(PpmoHeader {
         version,
         flags,

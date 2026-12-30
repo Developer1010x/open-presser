@@ -691,3 +691,57 @@ fn no_cut_and_no_changed_byte_makes_a_reader_fall_over() {
         }
     }
 }
+
+#[test]
+fn an_unknown_flag_bit_is_refused_in_version_2() {
+    let archive = compress(&text(), &options()).unwrap();
+    for bad in [0x02u8, 0x80, 0xFE] {
+        let mut hdr = archive.clone();
+        hdr[5] = bad;
+        let sum = crc32(&hdr[..22]);
+        hdr[22..26].copy_from_slice(&sum.to_le_bytes());
+        assert!(
+            matches!(both(&hdr), Err(EngineError::InvalidHeader)),
+            "flag {bad:#x} was accepted on v2"
+        );
+    }
+    // The parallel flag bit on its own is still accepted.
+    let mut ok = archive.clone();
+    ok[5] = 0x01;
+    let sum = crc32(&ok[..22]);
+    ok[22..26].copy_from_slice(&sum.to_le_bytes());
+    assert!(both(&ok).unwrap() == text());
+    // Version 1 archives are read as before: no flag bit is checked.
+    let mut v1 = compress_v1(&text(), &options()).unwrap();
+    v1[5] = 0xFE;
+    let sum = crc32(&v1[..22]);
+    v1[22..26].copy_from_slice(&sum.to_le_bytes());
+    assert!(both(&v1).unwrap() == text());
+}
+
+#[test]
+fn non_zero_padding_after_the_end_symbol_is_refused() {
+    // One literal `a`, then the end symbol, each code one bit. Two codes
+    // sorted by (length, symbol) give `a` the code 0 and END the code 1,
+    // written most significant bit first: the bitstream is `0b01`, padded
+    // to `0b0100_0000`. Any padding bit set must be refused, else the same
+    // bytes could be written more than one way.
+    let two = Block {
+        lit: vec![(b'a' as usize, 1), (END, 1)],
+        dist: vec![],
+    };
+    let block = two.with(|bits, lit, _| {
+        lit(bits, b'a' as usize);
+        lit(bits, END);
+    });
+    assert_eq!(*block.last().unwrap(), 0b0100_0000);
+    assert_eq!(unpack(&block, 1).unwrap(), b"a");
+    for bit in 0..6 {
+        let mut dirty = block.clone();
+        *dirty.last_mut().unwrap() |= 1 << bit;
+        assert!(
+            matches!(refused(&dirty, 1), EngineError::TrailingData),
+            "padding bit {bit} was accepted"
+        );
+    }
+}

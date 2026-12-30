@@ -368,8 +368,17 @@ impl Reader {
         if out.len() != expected_len {
             return Err(EngineError::LengthMismatch);
         }
-        // Only the padding of the last byte may follow the end symbol.
-        if bits.bits_left() >= 8 {
+        // Only the padding of the last byte may follow the end symbol, and
+        // its bits must be zero. Set bits here would make the block
+        // malleable: the same bytes could be written more than one way, and
+        // a hash or comparison over the archive would stop meaning what it
+        // seems to. Fewer than 8 bits can be at most 7, which `read_bits`
+        // takes in one call.
+        let padding = bits.bits_left();
+        if padding >= 8 {
+            return Err(EngineError::TrailingData);
+        }
+        if padding > 0 && bits.read_bits(padding as u8)? != 0 {
             return Err(EngineError::TrailingData);
         }
         Ok(())
