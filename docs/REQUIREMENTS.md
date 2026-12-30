@@ -24,6 +24,7 @@ comparison of that codec with gzip and zstd.
 | F4 | Report archive metadata without decoding blocks | `inspect` in `openpresser/src/info.rs`; CLI `info` |
 | F5 | Verify every block of an archive | `verify` in `info.rs`; CLI `verify` |
 | F6 | Reject a bad magic number, version or header checksum | `read_header` in `openpresser/src/format.rs` |
+| F8 | Read archives of format version 1 as well as version 2, and write version 1 on request | `Decoder::archive_block` in `openpresser/src/codec.rs`; `compress_v1`. The kept archives in `testdata/golden/` are read in `tests/golden.rs` and `tests/stream.rs` |
 | F7 | Benchmark PPMO, gzip and zstd and print a Weissman score | `weissman/src/lib.rs`; CLI `bench`, `score` |
 
 Paths are relative to `crates/`.
@@ -33,10 +34,10 @@ Paths are relative to `crates/`.
 | ID | Requirement | How it is checked |
 |----|-------------|-------------------|
 | N1 | Lossless round trip | Round-trip tests in `openpresser/tests/roundtrip.rs` and in `lz.rs`, `middle_out.rs` and `huffman.rs` (`cargo test`) |
-| N2 | Accidental corruption and truncation are detected | `verify_detects_corruption` and `verify_detects_truncation` in `info.rs`; every cut and every changed byte of a small archive in `tests/hostile.rs` gives an error or the right bytes |
+| N2 | Accidental corruption and truncation are detected | `verify_detects_corruption` and `verify_detects_truncation` in `info.rs`; every cut and every changed byte of a small archive, of version 1 in `tests/hostile.rs` and of version 2 in `tests/v2.rs`, gives an error or the right bytes |
 | N3 | Blocks can be compressed in parallel with the same restored output | `parallel_equals_sequential` in `tests/roundtrip.rs` |
-| N4 | Compression speed and ratio can be measured | `openpresser bench`; `cargo bench -p openpresser`. No target values are set |
-| N5 | Safe handling of untrusted archives | Hand-made hostile inputs in `tests/hostile.rs`, `DecodeLimits` in `tests/limits.rs`, memory measured in `tests/alloc.rs`, property tests in `tests/properties.rs`, and five fuzz targets run for an hour each with no finding (`docs/FUZZING.md`). 64-bit Linux only |
+| N4 | Compression speed and ratio can be measured, and are compared with gzip and zstd | `openpresser measure --compare`; `docs/BENCH.md` holds the files, the tables and the targets, which are proposed and not yet agreed |
+| N5 | Safe handling of untrusted archives | Hand-made hostile inputs in `tests/hostile.rs` (version 1) and `tests/v2.rs` (version 2), `DecodeLimits` in `tests/limits.rs`, memory measured in `tests/alloc.rs`, property tests in `tests/properties.rs`, and five fuzz targets run for an hour each with no finding (`docs/FUZZING.md`). 64-bit Linux only |
 | N6 | A long input is coded in memory that does not grow with its length | `Encoder`, `Decoder`, `ArchiveWriter`, `ArchiveReader`. `tests/steady.rs` (no request for memory after the first block) and `tests/memory.rs` (the most held, for 1 MiB, 6 MiB and, run by hand, 1 GiB: `docs/DESIGN.md`, Memory) |
 
 ## Environment

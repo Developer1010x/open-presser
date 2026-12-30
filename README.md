@@ -3,10 +3,11 @@
 ![Rust: from scratch](https://img.shields.io/badge/Rust-from_scratch-000000?logo=rust&logoColor=white) ![Codec: PPMO (middle-out)](https://img.shields.io/badge/Codec-PPMO_(middle--out)-6E40C9) ![Parallel: rayon](https://img.shields.io/badge/Parallel-rayon-DEA584) [![Licence: MIT](https://img.shields.io/badge/Licence-MIT-2EA44F)](LICENSE)
 
 OpenPresser is a from-scratch **lossless compression toolkit** written in Rust,
-built around a "middle-out" split-at-pivot codec (PPMO — *Presser Middle-Out*).
-Each block picks a pivot and tokenises its two parts independently; both parts
-are matched forward in their own LZ history, so decoding is linear in each
-part. It ships a reusable compression library, a command-line tool, and a
+built around the PPMO codec (*Presser Middle-Out*): independent blocks, LZ77
+matching and Huffman coding. The name is from the first version of the
+format, which split each block at a pivot and coded the two parts apart; the
+current version codes a block as one stream ([why](#how-it-works)), and still
+reads the first. It ships a reusable compression library, a command-line tool, and a
 benchmark harness that scores PPMO against `gzip` using a Weissman-style
 metric, with `zstd` shown for comparison.
 
@@ -16,27 +17,35 @@ PPMO compresses each block independently, so blocks can be encoded in parallel
 with [`rayon`](https://crates.io/crates/rayon):
 
 1. **Block splitting** — the input is split into blocks (default 64 KiB; the
-   last one may be shorter).
-2. **Pivot selection** — candidate positions every 64 bytes are scored by how
-   much LZ matching a window of up to 512 bytes around them yields. The best one
-   becomes the pivot (the middle of the block if nothing matches).
-3. **LZ matching** — the part before the pivot and the part from the pivot
-   onwards are tokenised separately, each front to back, by greedy LZ77 with a
-   bounded hash-chain search (`--depth`). Matches are 4–258 bytes long, reach at
-   most 32,768 bytes back and never cross the pivot or a block boundary.
-4. **Huffman coding** — the left and right token streams are joined and coded
-   with one canonical Huffman table per block (codes of at most 15 bits), stored
-   in the block. Literals and match lengths are Huffman-coded; match distances
-   are written as raw 16-bit values.
+   last one may be shorter). Nothing in one block refers to another.
+2. **LZ matching** — each block is tokenised front to back by LZ77 with a
+   bounded hash-chain search (`--depth`). Before a match is taken the next
+   position is tried too, and a longer match there wins (lazy matching).
+   Matches are 4–258 bytes long, reach at most 32,768 bytes back and never
+   cross a block boundary.
+3. **Huffman coding** — match lengths and distances are each written as a
+   slot and some extra bits, as DEFLATE does. Literal bytes and length slots
+   share one canonical Huffman table; distance slots have a second one. Both
+   are stored in the block (codes of at most 15 bits).
+4. **Kept as it is** — a block that would not get shorter is stored
+   unchanged. Data that does not compress grows by one byte a block.
 5. **Framing & checksums** — a `PPMO` header and block directory precede the
    payloads. One CRC32 covers the first 22 header bytes, and each block has a
    CRC32 of its uncompressed data. The directory has no checksum of its own.
+
+This is format version 2. Version 1 split every block at a "pivot" and coded
+the two parts apart (the "middle-out" of the name), and wrote distances as
+plain 16 bits. Measured, the split made archives 2 to 3 percent larger and
+cost a search for the pivot in every block
+([docs/BENCH.md](docs/BENCH.md)), so version 2 has no pivot. Archives of
+version 1 are still read by everything here, and `compress_v1` still writes
+them.
 
 ### File format
 
 ```
 0    4   Magic b"PPMO"
-4    1   Version (0x01)
+4    1   Version (0x02; 0x01 is still read)
 5    1   Flags  (bit0 = parallel)
 6    4   u32 LE block count
 10   8   u64 LE original size
@@ -46,6 +55,9 @@ with [`rayon`](https://crates.io/crates/rayon):
  —    —  Block payloads (concatenated)
 ```
 
+In version 2 each payload starts with one byte: `0`, the block's bytes follow
+as they are; `1`, the block is packed.
+
 The byte-level layout of a block payload is described in
 [docs/DESIGN.md](docs/DESIGN.md#container-format).
 
@@ -53,7 +65,7 @@ The byte-level layout of a block payload is described in
 
 ```
 crates/
-  openpresser/  PPMO codec: blocks, middle-out, LZ, Huffman, framing, inspect/verify
+  openpresser/  PPMO codec: blocks, LZ, Huffman, framing, streams, inspect/verify
   weissman/     Weissman-score benchmark vs. gzip + zstd
   cli/          `openpresser` command-line front-end
 docs/           Requirements and design notes
@@ -255,9 +267,13 @@ the input.
   each of five targets with no finding ([docs/FUZZING.md](docs/FUZZING.md)).
   That is evidence, not proof. For archives from somebody else, set
   `DecodeLimits`.
-- A valid archive can expand a great deal, and every block costs a table of
-  32,768 entries to decode, however small the block. Set `DecodeLimits` for
-  input from somebody else.
+- A valid archive can expand a great deal: a packed block can stand for
+  about a thousand times its own length. Set `DecodeLimits` for input from
+  somebody else.
+- With the default 64 KiB blocks, archives of text and source code are 4 to
+  7 percent larger than `gzip -6` makes them, and decoding is slower than
+  gzip's ([docs/BENCH.md](docs/BENCH.md)). Every block starts with nothing to
+  copy from; larger blocks (`--block-kb 256`) close most of the gap in size.
 - A block size must be between 1 byte and 4 GiB less one byte: the header
   holds it in 32 bits. `compress` refuses anything else.
 
