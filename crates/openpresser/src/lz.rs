@@ -160,8 +160,6 @@ pub fn tokenise(data: &[u8], max_depth: usize) -> Vec<Token> {
     tokens
 }
 
-/// [`tokenise`] with a chain and a token list of the caller's, both used
-/// again from block to block. The tokens are added to the end of `tokens`.
 /// A match this long is taken as it is: the next position is not tried.
 const LAZY_LIMIT: u16 = 32;
 
@@ -217,6 +215,8 @@ pub(crate) fn tokenise_lazy_into(
     }
 }
 
+/// [`tokenise`] with a chain and a token list of the caller's, both used
+/// again from block to block. The tokens are added to the end of `tokens`.
 pub(crate) fn tokenise_into(
     chain: &mut HashChain,
     data: &[u8],
@@ -368,5 +368,45 @@ mod tests {
         let tokens = tokenise(&data, 32);
         let out = detokenise(&tokens, data.len()).unwrap();
         assert_eq!(out, data);
+    }
+
+    /// Where taking the first match is not the best: at `a` the four bytes
+    /// `abcd` are found, and one byte on, the six bytes `bcdefg`. The lazy
+    /// tokeniser lets the `a` go as a literal and takes the six; the plain
+    /// one takes the four and has three bytes left over.
+    #[test]
+    fn lazy_matching_takes_the_longer_match_one_byte_on() {
+        let data = b"abcd1234bcdefg5678abcdefg";
+        let mut chain = HashChain::new(data.len(), 32);
+
+        let mut plain = Vec::new();
+        tokenise_into(&mut chain, data, 32, &mut plain);
+        assert_eq!(
+            plain[plain.len() - 4..],
+            [
+                Token::Match {
+                    distance: 18,
+                    length: 4
+                },
+                Token::Literal(b'e'),
+                Token::Literal(b'f'),
+                Token::Literal(b'g'),
+            ]
+        );
+
+        let mut lazy = Vec::new();
+        tokenise_lazy_into(&mut chain, data, 32, &mut lazy);
+        assert_eq!(
+            lazy[lazy.len() - 2..],
+            [
+                Token::Literal(b'a'),
+                Token::Match {
+                    distance: 11,
+                    length: 6
+                },
+            ]
+        );
+        assert_eq!(detokenise(&lazy, data.len()).unwrap(), data);
+        assert_eq!(lazy.len() + 2, plain.len());
     }
 }

@@ -13,12 +13,17 @@
 //!
 //! # Module map
 //!
-//! The pipeline is [`compress`](compress::compress) → [`block`] (split and
-//! per-block work) → [`middle_out`] (pivot and two-part tokenising) →
-//! [`lz`] (hash-chain LZ77) → [`huffman`] (codes and bitstream); [`format`]
-//! frames the archive. [`decompress`](decompress::decompress) walks the same
-//! pipeline back the other way, and [`info`] inspects or verifies an archive
-//! without returning the decompressed bytes.
+//! The pipeline is [`compress`](compress::compress) → [`block`] (split
+//! into blocks) → [`codec`] (one block: [`Encoder`], [`Decoder`]) → [`lz`]
+//! (hash-chain LZ77) → [`huffman`] (codes and bitstream); [`format`] frames
+//! the archive. [`decompress`](decompress::decompress) walks the same
+//! pipeline back the other way, [`stream`] does both through `Write` and
+//! `Read`, and [`info`] inspects or verifies an archive without returning
+//! the decompressed bytes.
+//!
+//! Archives are written in format version 2. Version 1, which split each
+//! block at a pivot (the "middle-out" of the name), is still read, and
+//! [`compress_v1`] still writes it.
 //!
 //! # Features
 //!

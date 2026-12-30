@@ -203,4 +203,31 @@ fn a_block_is_refused_without_taking_the_memory_it_claims() {
     archive.extend_from_slice(&block);
     let (answer, _) = largest_request(&archive, &DecodeLimits::default());
     assert!(answer.unwrap() == plain);
+
+    // 5. Format version 2: a block that says it holds 1,000 bytes, and
+    // whose 900 bytes of bits are 3,600 copies of 258 bytes each: 900 KB if
+    // they were carried out. A copy that would take the block past its
+    // length is refused before it is made, so the output never grows past
+    // the 1,000 bytes it was given room for. Allowed: 64 KiB.
+    let claimed: u32 = 1000;
+    let mut block = block[..43].to_vec(); // the kind and the same tables
+    block.push(0b1000_0000); // byte 0, then copies
+    block.extend_from_slice(&[0u8; 899]);
+    let header = PpmoHeader {
+        version: openpresser::format::VERSION_2,
+        flags: 0,
+        block_count: 1,
+        original_size: claimed as u64,
+        block_size: claimed,
+    };
+    let entry = BlockEntry {
+        compressed_len: block.len() as u32,
+        uncompressed_len: claimed,
+        crc32: 0,
+    };
+    let mut archive = write_header(&header, &[entry]);
+    archive.extend_from_slice(&block);
+    let (answer, largest) = largest_request(&archive, &DecodeLimits::default());
+    assert!(matches!(answer, Err(EngineError::LengthMismatch)));
+    assert!(largest < 64 * 1024, "one request of {largest} bytes");
 }

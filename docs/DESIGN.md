@@ -52,11 +52,15 @@ What is held for a block of the default 64 KiB:
 |---|---|---|
 | `Encoder` | the match finder's three tables (head, next, the buckets in use) | 768 K |
 | `Encoder` | the tokens of a block, at most one for each byte | 384 K |
-| `Encoder` | counts, code lengths and the code table | 30 K |
-| `Decoder` | the decode table, 32,768 entries | 128 K |
-| `Decoder` | the tokens of a block | 384 K |
-| the caller, or a stream type | the block, and its coded form with room for the worst case | 64 K + 264 K |
+| `Encoder` | counts, code lengths and the two code tables | 10 K |
+| `Decoder` | the two decode tables: 1,024 entries each and room for their second-level tables | 50 K |
+| the caller, or a stream type | the block, and its coded form with room for the worst case before it is known to be shorter | 64 K + 393 K |
 | a stream type | the directory, 12 bytes for a block | 192 K for 1 GiB |
+
+A `Decoder` that reads a block of format version 1 also holds that block's
+tokens (384 K) and that version's table; one that reads only version 2
+never takes them. An `Encoder` asked for version 1 takes that version's
+tables as well.
 
 Two tests measure it rather than add it up.
 
@@ -68,17 +72,20 @@ Two tests measure it rather than add it up.
   most held must be under 4 MiB, and the two must not differ by more than
   64 KiB.
 
-The same run for 1 GiB, made on 29 December 2026 (x86-64 Linux, optimised
-build, `cargo test --release -p openpresser --test memory -- --ignored
---nocapture`):
+The same run for 1 GiB, made on 30 December 2026 with format version 2
+(x86-64 Linux, optimised build, `cargo test --release -p openpresser --test
+memory -- --ignored --nocapture`):
 
 | | |
 |---|---|
 | Stream | 1,073,741,824 bytes, made as it is read: text with stretches that do not compress |
-| Archive | 114,050,484 bytes |
-| Most held while writing | 1,879,820 bytes |
-| Most held while reading | 932,404 bytes |
-| Time, writing and reading together | 46 s |
+| Archive | 106,014,990 bytes |
+| Most held while writing | 2,056,777 bytes |
+| Most held while reading | 454,156 bytes |
+| Time, writing and reading together | 47 s |
+
+(With format version 1, on 29 December: an archive of 114,050,484 bytes,
+1,879,820 bytes held writing and 932,404 reading, 46 s.)
 
 What does grow, slowly: the directory. A reader holds 12 bytes for every
 block of the archive it is reading, and `DecodeLimits::max_blocks` bounds
@@ -97,9 +104,13 @@ order. The header's version byte says how they are laid out.
 | Kind: `0` kept as it is, `1` packed | 1 byte |
 | The block | the rest |
 
-A block of kind `0` is its bytes, unchanged. A directory entry may give a
-block at most one byte more than its uncompressed length, and at least one
-byte; so a packed block is always shorter than its data.
+A block of kind `0` is its bytes, unchanged: as many as its directory entry
+says the block holds. Any other kind byte than `0` or `1` is an error.
+
+A directory entry may give a block at most one byte more than its
+uncompressed length, and at least one byte. A packed block must be shorter
+than its data (a writer keeps the block as it is otherwise); a reader
+refuses one that is not.
 
 A block of kind `1`:
 
@@ -107,12 +118,21 @@ A block of kind `1`:
 |-------|------|
 | Which of the 286 literal/length symbols have a code: bit `i % 8` of byte `i / 8`, lowest bit first; the last 2 bits are 0 | 36 bytes |
 | The same for the 30 distance symbols; the last 2 bits are 0 | 4 bytes |
-| The code length, 1 to 15, of each symbol that has a code: literal/length symbols in order, then distance symbols; four bits each, high half of a byte first; a half left over is 0 | ⌈n / 2⌉ bytes |
+| The code length, 1 to 15, of each of the `n` symbols that have a code (`n` is the number of bits set in the two maps): literal/length symbols in order, then distance symbols; four bits each, high half of a byte first; a half left over is 0 | ⌈n / 2⌉ bytes |
 | Bitstream, most significant bit first, zero-padded to a byte | rest of block |
 
-Codes are canonical: handed out in order of code length, then of symbol,
-counting up. A table may leave bit patterns without a code; it may not have
-more codes than their lengths have room for. The end symbol must have a code.
+Codes are canonical, each table for itself. Put the table's symbols in order
+of code length, and within one length in order of symbol. The first gets the
+code of all zeros, of its length. Each next one gets the code before it plus
+one, shifted left by as many bits as its length is longer than the one
+before. A code is written with its most significant bit first.
+
+A table may leave bit patterns without a code (such bits in a block are an
+error); it may not have more codes than their lengths have room for (the sum
+of 2^(15 − length) over its codes is at most 2^15). The end symbol must have
+a code. A block with no copy in it has no distance symbol at all. A bit set
+in the unused last 2 bits of a map, a code length of 0, and a left-over half
+byte that is not 0 are errors.
 
 Literal/length symbols: 0–255 are literal bytes, 256 ends the block, and
 257–285 are length slots. A length slot is followed by its extra bits, then a
@@ -120,11 +140,13 @@ distance symbol and that slot's extra bits. The slots and their extra bits
 are DEFLATE's (RFC 1951, section 3.2.5): lengths 3–258, distances 1–32,768.
 Extra bits are written most significant bit first, as everything here is,
 which is not DEFLATE's bit order. The encoder here makes no copy shorter than
-4 bytes; a reader must take 3.
+4 bytes; a reader must take 3. A length of 258 has a slot of its own (285);
+a reader also takes it written as slot 284 with all five extra bits set.
 
 A copy must start inside what the block has made so far, and the block must
 make exactly the length its directory entry gives. After the end symbol only
-the padding of the last byte may follow.
+the padding of the last byte may follow: fewer than 8 bits. A writer sets
+them to 0; a reader does not look at them.
 
 ### Version 1
 

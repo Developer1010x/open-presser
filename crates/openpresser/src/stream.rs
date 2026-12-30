@@ -32,8 +32,9 @@
 //!   byte, and its output must be able to seek: the directory is filled in
 //!   at the end. A length that is not known, or an output that cannot
 //!   seek, needs [`Encoder`] and a framing of the caller's own.
-//! - Blocks are always packed. The format has no mark for a block kept as
-//!   plain bytes.
+//! - A block that would not get shorter is written as it is, behind a byte
+//!   that says so (format version 2). A reader takes archives of version 1
+//!   too, in which every block is packed.
 
 use std::io::{self, Read, Seek, SeekFrom, Write};
 

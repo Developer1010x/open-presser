@@ -104,16 +104,18 @@ impl<'a> BitReader<'a> {
     /// after [`fill`](Self::fill) that means the input has ended.
     #[inline]
     pub(crate) fn take(&mut self, n: u8) -> Result<u32, EngineError> {
+        // Nothing asked for: nothing taken. (With a full accumulator the
+        // shifts below would be by 64 bits, which is not allowed.)
+        if n == 0 {
+            return Ok(0);
+        }
         let n = u32::from(n);
         if n > self.bits {
             return Err(EngineError::Truncated);
         }
         self.bits -= n;
         let value = (self.acc >> self.bits) as u32 & ((1u32 << n) - 1);
-        // `bits` is below 64 here unless nothing was taken.
-        if n > 0 {
-            self.acc &= (1u64 << self.bits) - 1;
-        }
+        self.acc &= (1u64 << self.bits) - 1;
         Ok(value)
     }
 

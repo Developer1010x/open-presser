@@ -1,6 +1,8 @@
-//! Block splitting and parallel compression.
+//! Block splitting and parallel compression, and the one-call forms of
+//! coding a block of format version 1.
 //!
-//! Per-block wire format:
+//! Per-block wire format of version 1 (version 2 is described in
+//! `docs/DESIGN.md` and written by [`Encoder`]):
 //!   [u32 LE pivot]
 //!   [u32 LE left_token_count]
 //!   [u16 LE Huffman table entry count]

@@ -91,9 +91,10 @@ impl Encoder {
         }
     }
 
-    /// The packed form of `src`, written over `out`: what
-    /// [`block::compress_block`](crate::block::compress_block) returns, and
-    /// what an archive holds for the block. It can be longer than `src`.
+    /// The packed form of format version 1 of `src`, written over `out`:
+    /// what [`block::compress_block`](crate::block::compress_block) returns,
+    /// and what an archive of version 1 holds for the block. It can be
+    /// longer than `src`.
     ///
     /// # Panics
     ///
@@ -225,8 +226,13 @@ impl Decoder {
     /// `expected_len` is the caller's: it bounds the memory this call takes
     /// and the work it does. Give it the length the block is known to have,
     /// checked against the caller's own limits, not a number taken from the
-    /// block itself. No memory is taken for the output until the block has
-    /// been judged in full.
+    /// block itself.
+    ///
+    /// Memory for the output is taken once the block's tables have been
+    /// read and found valid: room for `expected_len` bytes, or for the most
+    /// the bytes of `src` can stand for (1,032 for each), whichever is
+    /// less. So a short block cannot make this call take much, whatever
+    /// length is expected of it.
     pub fn decompress_block(
         &mut self,
         kind: BlockKind,
@@ -280,6 +286,12 @@ impl Decoder {
         let Some(kind) = BlockKind::from_byte(kind) else {
             return Err(EngineError::InvalidHeader);
         };
+        // A packed block is shorter than its data, or it would have been
+        // kept as it is. The directory allows the data's length and one
+        // byte for any block; this is the other half of that rule.
+        if kind == BlockKind::Packed && body.len() >= expected_len {
+            return Err(EngineError::InvalidHeader);
+        }
         self.decompress_block(kind, body, expected_len, out)
     }
 

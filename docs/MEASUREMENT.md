@@ -55,7 +55,8 @@ actually random.
 ## Example run
 
 Captured on an Apple Silicon laptop on 2026-12-30 at commit
-`feat/prajwall-measurement-harness`:
+`feat/prajwall-measurement-harness`, which wrote format
+version 1 (the sizes and speeds of version 2 are in `docs/BENCH.md`):
 
 ```
 # PPMO measurement

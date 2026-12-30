@@ -155,18 +155,22 @@ fn the_compressor_still_makes_the_same_archives() {
 ///
 /// Unlike the archives of version 1 above, the compressor is NOT held to
 /// making these same bytes again. How it finds matches may get better; an
-/// archive made today must stay readable all the same. (Until the first
-/// release that writes version 2, the format itself may still change; then
-/// these are made again, and the commit says so.)
+/// archive made today must stay readable all the same.
+///
+/// So they are not made again together with the others. Only
+/// `OPENPRESSER_WRITE_GOLDEN_V2=1` writes them, and that is for one case:
+/// until the first release that writes version 2, the format itself may
+/// still change. After that release, never.
 #[test]
 fn archives_of_version_2_made_once_are_still_read() {
-    if packaged() {
+    if !folder().is_dir() {
+        eprintln!("skipping: testdata/golden is outside the packaged crate");
         return;
     }
     let folder = folder();
     for (name, plain, block_size, max_depth) in cases() {
         let file = folder.join(format!("v2-{name}.ppmo"));
-        if writing() {
+        if std::env::var_os("OPENPRESSER_WRITE_GOLDEN_V2").is_some() {
             let options = CompressOptions {
                 block_size,
                 max_depth,

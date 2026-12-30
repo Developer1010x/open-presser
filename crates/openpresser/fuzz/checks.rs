@@ -157,8 +157,8 @@ pub fn roundtrip(data: &[u8]) {
     };
     let block_size = BLOCK_SIZES[choice[0] as usize % BLOCK_SIZES.len()];
     let max_depth = choice[1] as usize % 65;
-    // Every block costs a table of 32,768 entries on each side today, so an
-    // input cut into many blocks makes a run crawl. At most eight blocks.
+    // Every block has tables of its own to make and to read, so an input
+    // cut into many blocks makes a run slow. At most eight blocks.
     //
     // For the largest block size, the default one, how many blocks there
     // are depends on how long an input the fuzzer is allowed to make: this
@@ -293,14 +293,18 @@ fn archives() -> &'static [Vec<u8>] {
             };
             made.push(compress(plain, &options).expect("valid options"));
         }
-        // The same in format version 1, after the others, so that an input
-        // found before version 2 existed still picks an archive of the
-        // shape it picked then.
+        // The same seven in format version 1, after the others: archive
+        // `n + 7` is archive `n` in the older form. (An input found before
+        // version 2 existed picked among seven archives of version 1; the
+        // seeds named `v1-…` are those inputs with seven added to the pick.)
         for (plain, block_size) in [
             (&text[..], 65536),
             (&text[..], 100),
+            (&noise[..], 65536),
             (&noise[..], 256),
             (&zeros[..], 1024),
+            (&text[..7], 3),
+            (&b""[..], 65536),
         ] {
             let options = CompressOptions {
                 block_size,

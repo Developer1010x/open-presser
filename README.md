@@ -120,8 +120,9 @@ time rather than the whole output. It is a check against accidental damage, not 
 [Limitations](#limitations).
 
 `compress`, `decompress`, `verify` and `info` hold one block of the file in
-memory at a time, whatever its length: a 1 GiB file is compressed in under
-2 MB and restored in under 1 MB (see [docs/DESIGN.md](docs/DESIGN.md#memory)).
+memory at a time, whatever its length: a 1 GiB stream is compressed in about
+2 MB and restored in under half a megabyte (see
+[docs/DESIGN.md](docs/DESIGN.md#memory)).
 `compress` runs on one thread; `--no-parallel` is still accepted and changes
 nothing. `bench` and `score` read the file whole.
 

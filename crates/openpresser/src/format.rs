@@ -2,14 +2,15 @@
 //!
 //! Layout:
 //!   0    4   Magic b"PPMO"
-//!   4    1   Version 0x01
+//!   4    1   Version: 0x02 is written; 0x01 is still read
 //!   5    1   Flags  (bit0 = parallel)
 //!   6    4   u32 LE block count
 //!  10    8   u64 LE original size
 //!  18    4   u32 LE block size
 //!  22    4   u32 LE CRC32 of header bytes 0..22
 //!  26   N×12 Block directory: (compressed_len u32, uncompressed_len u32, crc32 u32)
-//!   —    —   Block data (concatenated)
+//!   —    —   Block data (concatenated). In version 2 each block starts
+//!            with a byte for its kind: 0 kept as it is, 1 packed.
 
 use crate::EngineError;
 
@@ -240,9 +241,11 @@ pub(crate) fn largest_packed_len(plain_len: u32) -> u64 {
 /// an archive of this version.
 ///
 /// Version 2: at least the byte that says what kind of block it is, and at
-/// most that byte and the block as it is. A packed block that is not
-/// shorter than its data has no reason to exist, and is refused: so a
-/// reader never holds more of the archive than one block and one byte.
+/// most that byte and the block as it is: so a reader never holds more of
+/// the archive than one block and one byte. A packed block that is not
+/// shorter than its data has no reason to exist; the directory cannot tell
+/// a block's kind, so that one is refused when the block is read
+/// (`Decoder::archive_block`).
 fn block_len_ok(version: u8, compressed_len: u32, plain_len: u32) -> bool {
     if version == VERSION_1 {
         u64::from(compressed_len) <= largest_packed_len(plain_len)

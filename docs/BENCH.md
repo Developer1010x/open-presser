@@ -51,7 +51,8 @@ ones to judge by.
 | `zstd -3` | zstd at its default level, through the `zstd` crate, one thread |
 
 gzip and zstd run on one thread, so **`ppmo 1 thread` is the row to compare
-with them.** It is also what a caller gets that codes one block at a time, as
+with them.** In the `ppmo` row only compressing uses the threads;
+decompressing is on one thread in both rows. It is also what a caller gets that codes one block at a time, as
 a file transfer does.
 
 ## Before B13: format version 1
@@ -114,7 +115,7 @@ For the five files that are like real ones, PPMO on one thread against gzip:
 
 - **Size.** PPMO's output is 5 to 35 percent larger than gzip's on every one
   of them, and larger than zstd's.
-- **Compressing**, on one thread: 40 to 60 percent of gzip's speed, and 14
+- **Compressing**, on one thread: 38 to 58 percent of gzip's speed, and 14
   to 25 times slower than zstd.
 - **Decompressing**: three to four times slower than gzip.
 - **Data that does not compress** grows by 1.3 percent (`source.tar.gz`,
@@ -140,13 +141,14 @@ machine as the table they are compared with:
 | 1 | Output no more than 3 percent larger than `gzip -6` on each file | gzip keeps looking back across the whole stream; PPMO starts every 64 KiB block with nothing, which a file transfer needs. Being level with gzip in spite of that is the aim; 3 percent is the room for it |
 | 2 | Data that does not compress grows by less than 0.1 percent | version 2 can keep a block as it is |
 | 3 | Compressing is not slower than version 1 | looking for better matches costs time; the gain in size must not be paid for with speed |
-| 4 | Decompressing is at least 1.5 times as fast as version 1 | the 32,768-entry table made for every block is the known cost |
+| 4 | Decompressing is at least 1.5 times as fast as version 1 | the 32,768-entry table made for every block was taken to be the cost (measured later, it was not the main one: the passes over the tokens and the checksum were) |
 | 5 | Every version 1 archive still decodes, byte for byte | `testdata/golden/` |
 
 Not a target: to match zstd. It uses a different kind of coding and a far
 longer memory, and nothing planned for B13 brings PPMO level with it.
 
-Each step of B13 adds a table below, made the same way on the same machine.
+The table for version 2, made the same way on the same machine, is
+[at the end](#after-b13-format-version-2).
 
 ## What each idea is worth: a count before building
 
@@ -178,7 +180,114 @@ What the count says:
   that the split gives back for that. Finding the pivot also takes about a
   thousand small searches for every block.
 - **All of it together leaves PPMO 4 to 7 percent larger than gzip** on the
-  text files, and 2 percent on the documents. Target 1 above (within 3
+  text files at the usual depth of 32 (4 to 6 at depth 64), and 2 percent
+  on the documents. Target 1 above (within 3
   percent) is not reached by these ideas alone. What gzip still has: matches
   of three bytes (PPMO's shortest is four), and a memory that runs on across
   the whole file where PPMO starts each 64 KiB block with nothing.
+
+## After B13: format version 2
+
+Made on 30 December 2026 on the same machine, with the code of B13 as it
+stands: one stream of tokens for a block, lazy matching, lengths and
+distances in slots with two Huffman tables, blocks that do not compress kept
+as they are, a decode table in two levels, a block decoded in one pass, and a
+checksum that takes eight bytes at a step. `--iters 5`. Other programs were
+running (load about 4), more than for the first table, so the speeds are
+rough; the sizes are exact.
+
+| Corpus | Codec | Bytes | Packed | Ratio | Compress MB/s | Decompress MB/s |
+|---|---|---:|---:|---:|---:|---:|
+| synthetic/text-64k | ppmo | 65536 | 454 | 144.3524× | 86.32 | 400.56 |
+| synthetic/text-64k | ppmo 1 thread | 65536 | 454 | 144.3524× | 113.26 | 493.31 |
+| synthetic/text-64k | gzip -6 | 65536 | 409 | 160.2347× | 189.42 | 697.57 |
+| synthetic/text-64k | zstd -3 | 65536 | 130 | 504.1231× | 479.51 | 2880.18 |
+| synthetic/random-64k | ppmo | 65536 | 65575 | 0.9994× | 15.23 | 585.15 |
+| synthetic/random-64k | ppmo 1 thread | 65536 | 65575 | 0.9994× | 15.53 | 577.48 |
+| synthetic/random-64k | gzip -6 | 65536 | 65569 | 0.9995× | 16.62 | 1703.83 |
+| synthetic/random-64k | zstd -3 | 65536 | 65545 | 0.9999× | 690.83 | 3263.37 |
+| synthetic/zeros-64k | ppmo | 65536 | 146 | 448.8767× | 123.28 | 427.71 |
+| synthetic/zeros-64k | ppmo 1 thread | 65536 | 146 | 448.8767× | 126.99 | 454.34 |
+| synthetic/zeros-64k | gzip -6 | 65536 | 96 | 682.6667× | 208.51 | 1619.30 |
+| synthetic/zeros-64k | zstd -3 | 65536 | 19 | 3449.2632× | 1337.56 | 2391.70 |
+| synthetic/log-1m | ppmo | 1048576 | 172594 | 6.0754× | 31.80 | 149.53 |
+| synthetic/log-1m | ppmo 1 thread | 1048576 | 172594 | 6.0754× | 9.22 | 142.69 |
+| synthetic/log-1m | gzip -6 | 1048576 | 161666 | 6.4861× | 14.51 | 222.04 |
+| synthetic/log-1m | zstd -3 | 1048576 | 194588 | 5.3887× | 116.14 | 429.47 |
+| synthetic/json-1m | ppmo | 1048576 | 195756 | 5.3565× | 43.45 | 129.02 |
+| synthetic/json-1m | ppmo 1 thread | 1048576 | 195756 | 5.3565× | 12.43 | 121.30 |
+| synthetic/json-1m | gzip -6 | 1048576 | 193781 | 5.4111× | 13.65 | 195.98 |
+| synthetic/json-1m | zstd -3 | 1048576 | 215973 | 4.8551× | 116.26 | 477.55 |
+| dickens.txt | ppmo | 771600 | 305350 | 2.5269× | 30.88 | 73.44 |
+| dickens.txt | ppmo 1 thread | 771600 | 305350 | 2.5269× | 7.54 | 75.08 |
+| dickens.txt | gzip -6 | 771600 | 292777 | 2.6355× | 7.17 | 107.36 |
+| dickens.txt | zstd -3 | 771600 | 285577 | 2.7019× | 49.25 | 302.17 |
+| source.tar | ppmo | 5672960 | 1460975 | 3.8830× | 38.52 | 86.25 |
+| source.tar | ppmo 1 thread | 5672960 | 1460975 | 3.8830× | 10.19 | 101.30 |
+| source.tar | gzip -6 | 5672960 | 1365574 | 4.1543× | 12.13 | 150.58 |
+| source.tar | zstd -3 | 5672960 | 1339005 | 4.2367× | 85.00 | 387.90 |
+| docs.tar | ppmo | 5017600 | 3783870 | 1.3260× | 59.57 | 74.73 |
+| docs.tar | ppmo 1 thread | 5017600 | 3783870 | 1.3260× | 15.02 | 73.13 |
+| docs.tar | gzip -6 | 5017600 | 3702588 | 1.3552× | 11.41 | 123.45 |
+| docs.tar | zstd -3 | 5017600 | 3749340 | 1.3383× | 95.23 | 931.51 |
+| source.tar.gz | ppmo | 1346823 | 1347122 | 0.9998× | 45.17 | 554.93 |
+| source.tar.gz | ppmo 1 thread | 1346823 | 1347122 | 0.9998× | 14.98 | 521.59 |
+| source.tar.gz | gzip -6 | 1346823 | 1347006 | 0.9999× | 14.27 | 1451.15 |
+| source.tar.gz | zstd -3 | 1346823 | 1346862 | 1.0000× | 751.91 | 2008.54 |
+
+### Against version 1 and against gzip
+
+One thread, the five files that are like real ones. "v1" is the first table
+of this document.
+
+| Corpus | Size, v1 → v2 | v2 against gzip | Compress, v1 → v2 MB/s | against gzip | Decompress, v1 → v2 MB/s | against gzip |
+|---|---:|---:|---:|---:|---:|---:|
+| synthetic/log-1m | -20.8% | +6.8% | 5.65 → 9.22 (1.63×) | 0.64× | 53.84 → 142.69 (2.65×) | 0.64× |
+| synthetic/json-1m | -14.8% | +1.0% | 5.66 → 12.43 (2.20×) | 0.91× | 49.88 → 121.30 (2.43×) | 0.62× |
+| dickens.txt | -12.6% | +4.3% | 4.07 → 7.54 (1.85×) | 1.05× | 37.17 → 75.08 (2.02×) | 0.70× |
+| source.tar | -16.7% | +7.0% | 5.10 → 10.19 (2.00×) | 0.84× | 40.23 → 101.30 (2.52×) | 0.67× |
+| docs.tar | -3.0% | +2.2% | 4.41 → 15.02 (3.41×) | 1.32× | 33.26 → 73.13 (2.20×) | 0.59× |
+
+- **Size**: 3 to 21 percent smaller than version 1. Against gzip, 1.0 to
+  7.0 percent larger.
+- **Compressing**: 1.6 to 3.4 times as fast as version 1, which is 0.64 to
+  1.32 times gzip's speed. Most of that is the search for a pivot,
+  which is gone.
+- **Decompressing**: 2.0 to 2.7 times as fast as version 1, and 0.59 to
+  0.70 times gzip's speed.
+- **Data that does not compress** grows by 0.02 percent (`source.tar.gz`) and
+  0.06 percent (`synthetic/random-64k`): one byte for each block, and the
+  header and directory.
+
+### Against the targets
+
+| # | Target | Result |
+|---|---|---|
+| 1 | Output no more than 3 percent larger than `gzip -6` on each file | **Not met** on three of five: `source.tar` 7.0, `synthetic/log-1m` 6.8, `dickens.txt` 4.3 percent. Met on `docs.tar` and `synthetic/json-1m` |
+| 2 | Data that does not compress grows by less than 0.1 percent | Met: 0.06 percent at the most |
+| 3 | Compressing is not slower than version 1 | Met on every file |
+| 4 | Decompressing is at least 1.5 times as fast as version 1 | Met on every file |
+| 5 | Every version 1 archive still decodes, byte for byte | Met: the 41 kept archives in `testdata/golden/` |
+
+### Why target 1 is missed, and what would meet it
+
+Every block starts with nothing to copy from, and a block is 64 KiB by
+default. gzip goes on copying from the 32 KiB before, across the whole file.
+With larger blocks the gap closes (the whole archive, as the command line
+tool writes it, against `gzip -6` of the same file):
+
+| File | 64 KiB blocks | 256 KiB | 1 MiB |
+|---|---:|---:|---:|
+| `dickens.txt` | +4.4% | +0.7% | −0.2% |
+| `source.tar` | +6.8% | +2.6% | +2.3% |
+| `docs.tar` | +1.9% | +1.7% | +2.2% |
+
+So at 256 KiB the target is met on these three. The price of a larger block
+is memory on both sides and less to do at once on several threads; and a
+caller that sends a file in pieces can ask for a piece again only by the
+block. Which block size is right for a file transfer is a decision for the
+design of that transfer, and the default here was left at 64 KiB.
+
+What was not tried: copies of three bytes (the shortest here is four; the
+format has room for three), and a second look at where a block's tokens are
+cut when a table could be better for part of it.

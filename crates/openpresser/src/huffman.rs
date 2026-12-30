@@ -1,9 +1,13 @@
 //! Canonical, length-limited Huffman coding for PPMO blocks.
 //!
-//! The codec is not DEFLATE: one table covers literals, match lengths and the
-//! end-of-block code, and distances are written raw (not Huffman-coded).
+//! The tables, the choice of code lengths and the bit I/O here serve both
+//! format versions. The token coding below is that of format version 1: one
+//! table covers literals, match lengths and the end-of-block code, and
+//! distances are written raw (not Huffman-coded). Version 2 codes lengths
+//! and distances in slots, with a second table (the crate-private `v2`
+//! module).
 //!
-//! Symbol space:
+//! Symbol space of version 1:
 //! * `0..=255` — literal byte.
 //! * `260..=514` — match of length `symbol - 256` (so lengths `MIN_MATCH..=MAX_MATCH`,
 //!   i.e. 4..=258). Followed in the bitstream by a raw 16-bit distance, written

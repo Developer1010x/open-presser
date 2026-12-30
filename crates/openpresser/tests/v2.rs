@@ -170,9 +170,22 @@ fn tables_that_are_cut_short_are_refused() {
     assert!(unpack(&block, 0).is_ok());
 }
 
+/// The two maps have two bits each past their last symbol. A bit set there
+/// is refused for itself.
+///
+/// The tables here have three codes: three half bytes and one left over,
+/// which is nought. A bit more in a map makes the count four, so that half
+/// byte would be taken as the last code length's neighbour and nothing
+/// else would be wrong with the block: only the check on those bits is
+/// left to refuse it.
 #[test]
 fn a_symbol_that_does_not_exist_is_refused() {
-    let good = small().with(|bits, lit, _| lit(bits, END));
+    let three = Block {
+        lit: vec![(b'a' as usize, 2), (b'b' as usize, 2), (END, 1)],
+        dist: vec![],
+    };
+    let good = three.with(|bits, lit, _| lit(bits, END));
+    assert!(unpack(&good, 0).is_ok());
     // Literal/length symbols 286 and 287, distance symbols 30 and 31.
     for (byte, bit) in [(35, 6), (35, 7), (39, 6), (39, 7)] {
         let mut block = good.clone();
@@ -181,8 +194,23 @@ fn a_symbol_that_does_not_exist_is_refused() {
     }
 }
 
+/// A symbol that is marked as having a code, with a code length of nought.
+///
+/// Among several codes a nought is refused anyway, for taking all the room
+/// there is. Alone in its table it takes exactly all the room, and only the
+/// check on the length itself refuses it: a distance table of one code of
+/// no bits.
 #[test]
 fn a_code_length_of_nought_is_refused() {
+    let alone = Block {
+        lit: vec![(END, 1)],
+        dist: vec![(0, 0)],
+    };
+    let mut block = alone.tables();
+    block.push(0x00); // the end symbol
+    assert!(matches!(refused(&block, 0), EngineError::InvalidTable));
+
+    // And among several.
     let mut block = small().with(|bits, lit, _| lit(bits, END));
     // The first code length, of `a`.
     block[40] &= 0x0F;
@@ -337,6 +365,22 @@ fn bytes_after_the_end_symbol_are_refused() {
     assert!(unpack(&block, 1).is_ok());
     block.push(0);
     assert!(matches!(refused(&block, 1), EngineError::TrailingData));
+    // The end symbol as the last bit of a byte, and one byte more: exactly
+    // eight bits left.
+    let two = Block {
+        lit: vec![(b'a' as usize, 1), (END, 1)],
+        dist: vec![],
+    };
+    let mut block = two.with(|bits, lit, _| {
+        for _ in 0..7 {
+            lit(bits, b'a' as usize);
+        }
+        lit(bits, END);
+    });
+    assert_eq!(block.len(), 40 + 1 + 1);
+    assert_eq!(unpack(&block, 7).unwrap(), b"aaaaaaa");
+    block.push(0);
+    assert!(matches!(refused(&block, 7), EngineError::TrailingData));
 }
 
 // ── whole archives ─────────────────────────────────────────────────────
@@ -515,6 +559,68 @@ fn a_block_that_takes_no_bytes_or_too_many_is_refused() {
         both(&archive_around(&block, b"x")),
         Err(EngineError::InvalidHeader)
     ));
+}
+
+/// A packed block is shorter than its data, or it would have been kept as
+/// it is. One that is exactly as long is refused; one byte shorter is read.
+#[test]
+fn a_packed_block_as_long_as_its_data_is_refused() {
+    let two = Block {
+        lit: vec![(b'a' as usize, 1), (END, 1)],
+        dist: vec![],
+    };
+    let packed_of = |count: usize| {
+        let mut block = vec![1u8];
+        block.extend_from_slice(&two.with(|bits, lit, _| {
+            for _ in 0..count {
+                lit(bits, b'a' as usize);
+            }
+            lit(bits, END);
+        }));
+        block
+    };
+
+    // 48 bytes: 41 of tables and 49 bits, which is 48 bytes packed.
+    let block = packed_of(48);
+    assert_eq!(block.len() - 1, 48);
+    assert!(matches!(
+        both(&archive_around(&block, &[b'a'; 48])),
+        Err(EngineError::InvalidHeader)
+    ));
+    // 49 bytes: 50 bits, still 48 bytes packed, one fewer than the data.
+    let block = packed_of(49);
+    assert_eq!(block.len() - 1, 48);
+    assert_eq!(
+        both(&archive_around(&block, &[b'a'; 49])).unwrap(),
+        [b'a'; 49]
+    );
+}
+
+/// The compressor keeps a block as it is exactly when packing does not
+/// make it shorter, so that what it writes is never refused by the rule
+/// above. Every length of a run of one byte, across the length at which
+/// packing starts to pay.
+#[test]
+fn the_compressor_keeps_a_block_when_packing_does_not_shorten_it() {
+    let mut kinds = [0usize; 2];
+    for len in 1..=120usize {
+        let plain = vec![b'a'; len];
+        let archive = compress(&plain, &options()).unwrap();
+        // 26 bytes of header, 12 of directory, then the block.
+        let block = &archive[38..];
+        match block[0] {
+            0 => assert_eq!(block.len(), len + 1),
+            1 => assert!(
+                block.len() - 1 < len,
+                "a packed block of {len} bytes not shorter"
+            ),
+            other => panic!("kind {other}"),
+        }
+        kinds[block[0] as usize] += 1;
+        assert!(both(&archive).unwrap() == plain);
+    }
+    // Both kinds occurred: the lengths tried do cross the border.
+    assert!(kinds[0] > 0 && kinds[1] > 0, "{kinds:?}");
 }
 
 /// A packed block written by hand, inside an archive.

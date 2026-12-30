@@ -56,6 +56,5 @@ The code does not provide:
 - encryption or authentication;
 - archives of several files or directories, or file metadata;
 - an archive written without knowing the length of the input first, or to an output that cannot seek: the format puts the block directory in front of the blocks;
-- blocks kept as plain bytes inside an archive: the format has no mark for them (`Encoder` gives them to a caller with a framing of its own);
 - parallel decompression;
 - compatibility with gzip, zstd or other formats.
