@@ -127,6 +127,11 @@ A first batch on this branch was stopped after 11 minutes, when a review
 found faults in the stream code; it had found nothing. The record above is of
 the batch started after those were fixed.
 
+After these runs `master` was joined into the branch. It brought one change to
+the decoder: the list of tokens now grows with `try_reserve`. The five targets
+were run again for one minute each on the joined code, on 30 December 2026,
+with no finding. The hour for each target has not been repeated on it.
+
 ### 28 to 29 December 2026: one hour for each target on the codec before B12, no finding
 
 | | |
