@@ -241,12 +241,8 @@ fn cmd_measure(iters: usize, files: &[PathBuf]) -> Result<()> {
     ];
     for path in files {
         let data = read_input(path)?;
-        let name = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("file")
-            .to_string();
-        corpora.push((name, data));
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+        corpora.push((escape_label(name), data));
     }
 
     let opts = CompressOptions::default();
@@ -266,8 +262,17 @@ fn cmd_measure(iters: usize, files: &[PathBuf]) -> Result<()> {
     for (label, data) in &corpora {
         let packed = compress(data, &opts).context("compression failed")?;
         // Untimed warm-up already done by the line above for compress; warm
-        // decompress separately so neither side pays for cold caches.
-        let _warm = decompress_with_limits(&packed, &LIMITS).context("decompression failed")?;
+        // decompress separately so neither side pays for cold caches. The
+        // round-trip is also where measure notices a codec that returned
+        // the wrong bytes — without this check the table would still print.
+        let round_trip =
+            decompress_with_limits(&packed, &LIMITS).context("decompression failed")?;
+        anyhow::ensure!(
+            round_trip == *data,
+            "round-trip mismatch on corpus {label}: {} bytes in, {} out",
+            data.len(),
+            round_trip.len(),
+        );
 
         let c_elapsed = time_average(iters, || {
             compress(data, &opts).expect("warm-up already succeeded");
@@ -291,6 +296,22 @@ fn cmd_measure(iters: usize, files: &[PathBuf]) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Make an arbitrary string safe to sit between two `|` in a markdown table
+/// row: escape literal pipes and turn CR or LF into a space, so one column
+/// stays one column even when the user's file is called `a|b` or has a
+/// newline in its name.
+fn escape_label(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '|' => out.push_str("\\|"),
+            '\r' | '\n' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Repeating English text. The passage is the same one the Criterion

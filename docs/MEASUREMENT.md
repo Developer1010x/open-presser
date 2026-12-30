@@ -76,9 +76,11 @@ not absolute values.
 
 ### Reading the output
 
-* The small `text-64k` corpus is the warm-up case: throughput is low because
-  cold caches dominate at 64 KiB. The 256 KiB text row and the Dickens row
-  are the ones a change should be judged against.
+* `text-64k` throughput is noticeably lower than `text-256k`'s even though
+  both are the same passage. The default block size is 64 KiB, so
+  `text-64k` is one block and `text-256k` is four, which the `parallel`
+  feature compresses on several threads. The 256 KiB row and the Dickens
+  row are the ones a change should be judged against.
 * `random-64k` and `random.bin` should be within ~1 % of each other. A ratio
   below 0.98× on a random input is a bug (the header is growing faster than
   the payload); a ratio above 1.02× is also a bug (the codec is finding
