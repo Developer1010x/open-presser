@@ -25,6 +25,7 @@ use crate::{
 /// High-level metadata describing a PPMO archive, derived purely from its
 /// header and block directory (no block payloads are decoded).
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct ArchiveInfo {
     /// PPMO format version byte.
     pub version: u8,

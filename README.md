@@ -221,11 +221,9 @@ use openpresser::{compress, decompress_with_limits, DecodeLimits, EngineError};
 
 let received = compress(b"abc", &Default::default()).unwrap();
 
-let limits = DecodeLimits {
-    max_block_bytes: 64 * 1024,          // the largest block, decoded
-    max_total_bytes: 10 * 1024 * 1024,   // the largest archive, decoded
-    max_blocks: 4096,                    // the most blocks in one archive
-};
+// The largest block and the largest archive, both as decoded,
+// and the most blocks one archive may have.
+let limits = DecodeLimits::new(64 * 1024, 10 * 1024 * 1024).with_max_blocks(4096);
 match decompress_with_limits(&received, &limits) {
     Ok(bytes) => { /* use them */ }
     Err(EngineError::LimitExceeded) => { /* larger than allowed */ }

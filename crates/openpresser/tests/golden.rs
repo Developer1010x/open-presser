@@ -31,6 +31,17 @@ fn writing() -> bool {
     std::env::var_os("OPENPRESSER_WRITE_GOLDEN").is_some()
 }
 
+/// The kept archives live in `testdata/` at the root of the repository,
+/// which a packaged copy of the crate does not have. A git clone has them,
+/// and there every one of them is compared.
+fn packaged() -> bool {
+    let absent = !writing() && !folder().is_dir();
+    if absent {
+        eprintln!("skipping: testdata/golden is outside the packaged crate");
+    }
+    absent
+}
+
 fn text(len: usize) -> Vec<u8> {
     b"It was the best of times, it was the worst of times, it was the age of wisdom, \
 it was the age of foolishness, it was the epoch of belief. "
@@ -95,6 +106,9 @@ fn cases() -> Vec<(&'static str, Vec<u8>, usize, usize)> {
 
 #[test]
 fn the_compressor_still_makes_the_same_archives() {
+    if packaged() {
+        return;
+    }
     let folder = folder();
     if writing() {
         std::fs::create_dir_all(&folder).unwrap();
@@ -136,6 +150,9 @@ fn the_compressor_still_makes_the_same_archives() {
 /// archive: its length and checksum are kept instead.
 #[test]
 fn the_sample_text_still_compresses_to_the_same_bytes() {
+    if packaged() {
+        return;
+    }
     let plain = std::fs::read(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../testdata/dickens.txt"

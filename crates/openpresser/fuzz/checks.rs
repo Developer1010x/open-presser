@@ -30,11 +30,7 @@ thread_local! {
 
 /// Small, so that a run spends its time on many inputs, not on a few big
 /// ones. The fuzzer's own memory limit stands behind these.
-const LIMITS: DecodeLimits = DecodeLimits {
-    max_block_bytes: 1 << 20,
-    max_total_bytes: 8 << 20,
-    max_blocks: 1 << 16,
-};
+const LIMITS: DecodeLimits = DecodeLimits::new(1 << 20, 8 << 20);
 
 /// The three calls that take a whole archive must answer, and agree.
 fn whole_archive(archive: &[u8]) {

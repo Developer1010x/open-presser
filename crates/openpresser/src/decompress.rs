@@ -19,6 +19,7 @@ use crate::{
 /// of tokens can take several times the block's size. Only the caller knows
 /// how much is too much.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct DecodeLimits {
     /// The largest block, in bytes after decoding. One block is decoded in
     /// memory at a time, with a token list several times its size beside it.
@@ -32,13 +33,35 @@ pub struct DecodeLimits {
 }
 
 impl DecodeLimits {
+    /// Build limits from the two bounds. Needed because the type is
+    /// `#[non_exhaustive]`: a caller outside the crate cannot construct it
+    /// with a struct literal, but can call this `const fn` in a `const`
+    /// item.
+    ///
+    /// The number of blocks is bounded at [`Self::DEFAULT_MAX_BLOCKS`];
+    /// [`with_max_blocks`](Self::with_max_blocks) sets another bound.
+    pub const fn new(max_block_bytes: usize, max_total_bytes: u64) -> Self {
+        Self {
+            max_block_bytes,
+            max_total_bytes,
+            max_blocks: Self::DEFAULT_MAX_BLOCKS,
+        }
+    }
+
+    /// The most blocks an archive may have unless the caller says
+    /// otherwise: 2^20, which is 12 MiB of directory, and 64 GiB of data at
+    /// the block size the compressor uses by default.
+    pub const DEFAULT_MAX_BLOCKS: u32 = 1 << 20;
+
+    /// These limits with another bound on the number of blocks.
+    pub const fn with_max_blocks(mut self, max_blocks: u32) -> Self {
+        self.max_blocks = max_blocks;
+        self
+    }
+
     /// No limit beyond what the format itself can express. For input the
     /// caller made or trusts, such as a file of the user's own.
-    pub const UNLIMITED: Self = Self {
-        max_block_bytes: u32::MAX as usize,
-        max_total_bytes: u64::MAX,
-        max_blocks: u32::MAX,
-    };
+    pub const UNLIMITED: Self = Self::new(u32::MAX as usize, u64::MAX).with_max_blocks(u32::MAX);
 
     /// Whether an archive with this header is within the limits. The header
     /// alone says it, so this is asked before the directory is read.
@@ -62,7 +85,7 @@ impl Default for DecodeLimits {
         Self {
             max_block_bytes: 16 * 1024 * 1024,
             max_total_bytes: 1024 * 1024 * 1024,
-            max_blocks: 1 << 20,
+            max_blocks: Self::DEFAULT_MAX_BLOCKS,
         }
     }
 }
@@ -84,12 +107,12 @@ pub fn decompress(input: &[u8]) -> Result<Vec<u8>, EngineError> {
 /// let archive = compress(b"hello", &Default::default()).unwrap();
 ///
 /// // A caller that refuses anything over 1 KiB.
-/// let tight = DecodeLimits { max_block_bytes: 1024, max_total_bytes: 1024, max_blocks: 1 };
+/// let tight = DecodeLimits::new(1024, 1024);
 /// let got = decompress_with_limits(&archive, &tight).unwrap();
 /// assert_eq!(got, b"hello");
 ///
 /// // The same archive given tighter limits is refused rather than decoded.
-/// let strict = DecodeLimits { max_block_bytes: 1, max_total_bytes: 1, max_blocks: 1 };
+/// let strict = DecodeLimits::new(1, 1);
 /// assert!(matches!(
 ///     decompress_with_limits(&archive, &strict),
 ///     Err(EngineError::LimitExceeded),

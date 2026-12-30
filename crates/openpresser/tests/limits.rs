@@ -17,11 +17,7 @@ fn options(block_size: usize) -> CompressOptions {
 fn an_archive_over_the_total_limit_is_refused_before_any_block_is_decoded() {
     let plain = vec![7u8; 100_000];
     let archive = compress(&plain, &options(65536)).unwrap();
-    let limits = DecodeLimits {
-        max_block_bytes: 65536,
-        max_total_bytes: 99_999,
-        max_blocks: u32::MAX,
-    };
+    let limits = DecodeLimits::new(65536, 99_999);
     assert!(matches!(
         decompress_with_limits(&archive, &limits),
         Err(EngineError::LimitExceeded)
@@ -32,10 +28,7 @@ fn an_archive_over_the_total_limit_is_refused_before_any_block_is_decoded() {
     ));
 
     // One byte more room, and it is let through.
-    let limits = DecodeLimits {
-        max_total_bytes: 100_000,
-        ..limits
-    };
+    let limits = DecodeLimits::new(limits.max_block_bytes, 100_000);
     assert_eq!(decompress_with_limits(&archive, &limits).unwrap(), plain);
     assert!(verify_with_limits(&archive, &limits).is_ok());
 }
@@ -44,19 +37,12 @@ fn an_archive_over_the_total_limit_is_refused_before_any_block_is_decoded() {
 fn a_block_over_the_block_limit_is_refused() {
     let plain = vec![7u8; 10_000];
     let archive = compress(&plain, &options(8192)).unwrap();
-    let limits = DecodeLimits {
-        max_block_bytes: 8191,
-        max_total_bytes: u64::MAX,
-        max_blocks: u32::MAX,
-    };
+    let limits = DecodeLimits::new(8191, u64::MAX);
     assert!(matches!(
         decompress_with_limits(&archive, &limits),
         Err(EngineError::LimitExceeded)
     ));
-    let limits = DecodeLimits {
-        max_block_bytes: 8192,
-        ..limits
-    };
+    let limits = DecodeLimits::new(8192, limits.max_total_bytes);
     assert_eq!(decompress_with_limits(&archive, &limits).unwrap(), plain);
 }
 
