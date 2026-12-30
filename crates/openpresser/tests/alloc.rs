@@ -208,7 +208,8 @@ fn a_block_is_refused_without_taking_the_memory_it_claims() {
     // whose 900 bytes of bits are 3,600 copies of 258 bytes each: 900 KB if
     // they were carried out. A copy that would take the block past its
     // length is refused before it is made, so the output never grows past
-    // the 1,000 bytes it was given room for. Allowed: 64 KiB.
+    // the 1,000 bytes it was given room for. Allowed: 256 KiB (the largest
+    // request is a decode table, about 40 KB).
     let claimed: u32 = 1000;
     let mut block = block[..43].to_vec(); // the kind and the same tables
     block.push(0b1000_0000); // byte 0, then copies
@@ -229,5 +230,5 @@ fn a_block_is_refused_without_taking_the_memory_it_claims() {
     archive.extend_from_slice(&block);
     let (answer, largest) = largest_request(&archive, &DecodeLimits::default());
     assert!(matches!(answer, Err(EngineError::LengthMismatch)));
-    assert!(largest < 64 * 1024, "one request of {largest} bytes");
+    assert!(largest < 256 * 1024, "one request of {largest} bytes");
 }
