@@ -118,10 +118,29 @@ where
     })
 }
 
-fn gzip_compress(data: &[u8]) -> Result<Vec<u8>> {
+/// `data` as gzip makes it at its default level (6), on one thread.
+pub fn gzip_compress(data: &[u8]) -> Result<Vec<u8>> {
     let mut enc = GzEncoder::new(Vec::new(), Compression::default());
     enc.write_all(data)?;
     Ok(enc.finish()?)
+}
+
+/// What [`gzip_compress`] made, restored.
+pub fn gzip_decompress(packed: &[u8]) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(packed).read_to_end(&mut out)?;
+    Ok(out)
+}
+
+/// `data` as zstd makes it at level 3, its default, on one thread.
+pub fn zstd_compress(data: &[u8]) -> Result<Vec<u8>> {
+    Ok(zstd::encode_all(data, 3)?)
+}
+
+/// What [`zstd_compress`] made, restored.
+pub fn zstd_decompress(packed: &[u8]) -> Result<Vec<u8>> {
+    Ok(zstd::decode_all(packed)?)
 }
 
 fn time_average(iters: usize, mut f: impl FnMut()) -> Duration {

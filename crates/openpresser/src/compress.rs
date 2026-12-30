@@ -6,7 +6,7 @@
 
 use crate::{
     block::{compress_blocks, split_into_blocks},
-    format::{write_header, PpmoHeader, FLAG_PARALLEL},
+    format::{write_header, PpmoHeader, FLAG_PARALLEL, VERSION, VERSION_1},
     EngineError,
 };
 
@@ -49,6 +49,21 @@ impl Default for CompressOptions {
 /// [`DecodeLimits::with_max_blocks`](crate::DecodeLimits::with_max_blocks)
 /// lifts that.
 pub fn compress(input: &[u8], opts: &CompressOptions) -> Result<Vec<u8>, EngineError> {
+    compress_as(input, opts, VERSION)
+}
+
+/// As [`compress`], but writes format version 1: the form that releases
+/// before version 2 of the format read. The archive is larger and slower
+/// to make and to read. Use it only for a reader that cannot be changed.
+///
+/// # Errors
+///
+/// As [`compress`].
+pub fn compress_v1(input: &[u8], opts: &CompressOptions) -> Result<Vec<u8>, EngineError> {
+    compress_as(input, opts, VERSION_1)
+}
+
+fn compress_as(input: &[u8], opts: &CompressOptions, version: u8) -> Result<Vec<u8>, EngineError> {
     if opts.block_size == 0 || opts.block_size as u64 > u64::from(u32::MAX) {
         return Err(EngineError::InvalidOptions);
     }
@@ -56,7 +71,7 @@ pub fn compress(input: &[u8], opts: &CompressOptions) -> Result<Vec<u8>, EngineE
         return Err(EngineError::InvalidOptions);
     }
     let blocks = split_into_blocks(input, opts.block_size);
-    let (compressed, entries) = compress_blocks(&blocks, opts);
+    let (compressed, entries) = compress_blocks(&blocks, opts, version);
     // A block of data that does not compress comes out a little longer than
     // it went in, so one close to 4 GiB could pass what 32 bits hold.
     if compressed
@@ -68,6 +83,7 @@ pub fn compress(input: &[u8], opts: &CompressOptions) -> Result<Vec<u8>, EngineE
 
     let flags = if opts.parallel { FLAG_PARALLEL } else { 0 };
     let header = PpmoHeader {
+        version,
         flags,
         block_count: entries.len() as u32,
         original_size: input.len() as u64,

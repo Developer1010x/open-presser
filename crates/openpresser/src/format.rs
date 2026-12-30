@@ -2,21 +2,31 @@
 //!
 //! Layout:
 //!   0    4   Magic b"PPMO"
-//!   4    1   Version 0x01
+//!   4    1   Version: 0x02 is written; 0x01 is still read
 //!   5    1   Flags  (bit0 = parallel)
 //!   6    4   u32 LE block count
 //!  10    8   u64 LE original size
 //!  18    4   u32 LE block size
 //!  22    4   u32 LE CRC32 of header bytes 0..22
 //!  26   N×12 Block directory: (compressed_len u32, uncompressed_len u32, crc32 u32)
-//!   —    —   Block data (concatenated)
+//!   —    —   Block data (concatenated). In version 2 each block starts
+//!            with a byte for its kind: 0 kept as it is, 1 packed.
 
 use crate::EngineError;
 
 /// Magic bytes at offset 0 of every PPMO archive.
 pub const MAGIC: &[u8; 4] = b"PPMO";
-/// PPMO format version this build reads and writes.
-pub const VERSION: u8 = 0x01;
+/// Format version 1: every block is packed, in the form with a pivot and
+/// plain 16-bit distances. Still read; written only by
+/// [`compress_v1`](crate::compress_v1).
+pub const VERSION_1: u8 = 0x01;
+/// Format version 2: every block starts with a byte that says whether it
+/// is stored as it is (0) or packed (1), and a packed block is in the form
+/// with coded distances.
+pub const VERSION_2: u8 = 0x02;
+/// The version written by [`compress`](crate::compress) and
+/// [`ArchiveWriter`](crate::ArchiveWriter).
+pub const VERSION: u8 = VERSION_2;
 /// Flag bit set in the header when the blocks were compressed in parallel.
 pub const FLAG_PARALLEL: u8 = 0x01;
 /// Length of the fixed-size part of the header, before the block directory.
@@ -27,16 +37,33 @@ pub const DIR_ENTRY_LEN: usize = 12;
 
 /// Compute CRC32 (ISO 3309 / IEEE 802.3) of `data`.
 pub fn crc32(data: &[u8]) -> u32 {
-    const TABLE: [u32; 256] = make_crc_table();
+    const TABLES: [[u32; 256]; 8] = make_crc_tables();
     let mut crc: u32 = 0xFFFF_FFFF;
-    for &b in data {
-        crc = TABLE[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);
+    // Eight bytes at a step ("slicing by eight"): one look-up in each of
+    // eight tables, which do not wait for each other, where the plain way
+    // is eight look-ups that each wait for the one before.
+    let (eights, rest) = data.as_chunks::<8>();
+    for chunk in eights {
+        let low = crc ^ u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        crc = TABLES[7][(low & 0xFF) as usize]
+            ^ TABLES[6][((low >> 8) & 0xFF) as usize]
+            ^ TABLES[5][((low >> 16) & 0xFF) as usize]
+            ^ TABLES[4][(low >> 24) as usize]
+            ^ TABLES[3][chunk[4] as usize]
+            ^ TABLES[2][chunk[5] as usize]
+            ^ TABLES[1][chunk[6] as usize]
+            ^ TABLES[0][chunk[7] as usize];
+    }
+    for &b in rest {
+        crc = TABLES[0][((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);
     }
     crc ^ 0xFFFF_FFFF
 }
 
-const fn make_crc_table() -> [u32; 256] {
-    let mut table = [0u32; 256];
+/// `TABLES[0]` is the usual table for one byte. `TABLES[k][i]` is the
+/// checksum register after the byte `i` and then `k` bytes of zeros.
+const fn make_crc_tables() -> [[u32; 256]; 8] {
+    let mut tables = [[0u32; 256]; 8];
     let mut i = 0usize;
     while i < 256 {
         let mut c = i as u32;
@@ -49,15 +76,27 @@ const fn make_crc_table() -> [u32; 256] {
             }
             k += 1;
         }
-        table[i] = c;
+        tables[0][i] = c;
         i += 1;
     }
-    table
+    let mut k = 1usize;
+    while k < 8 {
+        let mut i = 0usize;
+        while i < 256 {
+            let before = tables[k - 1][i];
+            tables[k][i] = tables[0][(before & 0xFF) as usize] ^ (before >> 8);
+            i += 1;
+        }
+        k += 1;
+    }
+    tables
 }
 
 /// The fixed-size part of a PPMO archive header.
 #[derive(Debug, Clone)]
 pub struct PpmoHeader {
+    /// The format version: [`VERSION_1`] or [`VERSION_2`].
+    pub version: u8,
     /// Bit flags describing how the archive was produced. See
     /// [`FLAG_PARALLEL`].
     pub flags: u8,
@@ -87,7 +126,7 @@ pub fn write_header(hdr: &PpmoHeader, directory: &[BlockEntry]) -> Vec<u8> {
 
     // bytes 0..22 (before CRC field)
     buf.extend_from_slice(MAGIC); // 0
-    buf.push(VERSION); // 4
+    buf.push(hdr.version); // 4
     buf.push(hdr.flags); // 5
     buf.extend_from_slice(&hdr.block_count.to_le_bytes()); // 6
     buf.extend_from_slice(&hdr.original_size.to_le_bytes()); // 10
@@ -163,7 +202,8 @@ pub(crate) fn parse_base(base: &[u8; HEADER_BASE_LEN]) -> Result<PpmoHeader, Eng
     if &base[0..4] != MAGIC {
         return Err(EngineError::BadMagic);
     }
-    if base[4] != VERSION {
+    let version = base[4];
+    if version != VERSION_1 && version != VERSION_2 {
         return Err(EngineError::UnsupportedVersion);
     }
 
@@ -180,7 +220,15 @@ pub(crate) fn parse_base(base: &[u8; HEADER_BASE_LEN]) -> Result<PpmoHeader, Eng
     if block_size == 0 {
         return Err(EngineError::InvalidHeader);
     }
+    // Version 2 reserves every flag bit above bit 0: a later feature that
+    // changes how an archive reads will set one of them, and this reader is
+    // right to refuse that archive rather than guess. Version 1 kept this
+    // byte open, so its archives are read as before.
+    if version == VERSION_2 && flags & !FLAG_PARALLEL != 0 {
+        return Err(EngineError::InvalidHeader);
+    }
     Ok(PpmoHeader {
+        version,
         flags,
         block_count,
         original_size,
@@ -196,10 +244,28 @@ pub(crate) fn largest_packed_len(plain_len: u32) -> u64 {
     8 + 2 + 516 * 3 + 4 * u64::from(plain_len) + 2
 }
 
+/// Whether a block of `plain_len` bytes can take `compressed_len` bytes in
+/// an archive of this version.
+///
+/// Version 2: at least the byte that says what kind of block it is, and at
+/// most that byte and the block as it is: so a reader never holds more of
+/// the archive than one block and one byte. A packed block that is not
+/// shorter than its data has no reason to exist; the directory cannot tell
+/// a block's kind, so that one is refused when the block is read
+/// (`Decoder::archive_block`).
+fn block_len_ok(version: u8, compressed_len: u32, plain_len: u32) -> bool {
+    if version == VERSION_1 {
+        u64::from(compressed_len) <= largest_packed_len(plain_len)
+    } else {
+        compressed_len >= 1 && u64::from(compressed_len) <= u64::from(plain_len) + 1
+    }
+}
+
 /// Checks the entries of a block directory one after another against the
 /// header, as they are read: from a slice, or from a stream that has not
 /// been read to its end.
 pub(crate) struct DirectoryCheck {
+    version: u8,
     block_count: u32,
     block_size: u32,
     original_size: u64,
@@ -211,6 +277,7 @@ pub(crate) struct DirectoryCheck {
 impl DirectoryCheck {
     pub(crate) fn new(header: &PpmoHeader) -> Self {
         Self {
+            version: header.version,
             block_count: header.block_count,
             block_size: header.block_size,
             original_size: header.original_size,
@@ -234,7 +301,7 @@ impl DirectoryCheck {
         } else {
             uncompressed_len == self.block_size
         };
-        if !length_ok || u64::from(compressed_len) > largest_packed_len(uncompressed_len) {
+        if !length_ok || !block_len_ok(self.version, compressed_len, uncompressed_len) {
             return Err(EngineError::InvalidHeader);
         }
         // Two sums of at most 2^32 values below 2^32 each: no overflow.
@@ -271,6 +338,7 @@ mod tests {
     #[test]
     fn header_round_trip() {
         let hdr = PpmoHeader {
+            version: VERSION_1,
             flags: FLAG_PARALLEL,
             block_count: 3,
             original_size: 2 * 65536 + 1024,
@@ -312,6 +380,34 @@ mod tests {
         assert_eq!(offset, HEADER_BASE_LEN + 3 * 12);
     }
 
+    /// The fast checksum against the plainest one, a bit at a time, for
+    /// every length from 0 to 300 (so every count of bytes left over after
+    /// the steps of eight) and at every start within a step.
+    #[test]
+    fn crc32_is_the_bit_by_bit_checksum() {
+        fn plain(data: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for &byte in data {
+                crc ^= u32::from(byte);
+                for _ in 0..8 {
+                    crc = if crc & 1 != 0 {
+                        0xEDB8_8320 ^ (crc >> 1)
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            crc ^ 0xFFFF_FFFF
+        }
+        let data: Vec<u8> = (0..310u32).map(|i| (i * 31 + i / 7 + 5) as u8).collect();
+        for start in 0..9 {
+            for len in 0..=300 {
+                let piece = &data[start..start + len];
+                assert_eq!(crc32(piece), plain(piece), "start {start}, length {len}");
+            }
+        }
+    }
+
     #[test]
     fn crc32_known_vector() {
         // CRC32 of b"123456789" == 0xCBF43926
@@ -322,6 +418,7 @@ mod tests {
     fn header_bad_magic() {
         let mut bytes = write_header(
             &PpmoHeader {
+                version: VERSION_1,
                 flags: 0,
                 block_count: 0,
                 original_size: 0,
@@ -337,6 +434,7 @@ mod tests {
     fn header_bad_crc() {
         let mut bytes = write_header(
             &PpmoHeader {
+                version: VERSION_1,
                 flags: 0,
                 block_count: 0,
                 original_size: 0,

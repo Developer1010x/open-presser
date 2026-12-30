@@ -4,8 +4,13 @@
 //! [`compress`](crate::compress) and [`decompress`](crate::decompress) hold
 //! the whole input and the whole output. [`ArchiveWriter`] and
 //! [`ArchiveReader`] hold one block, its coded form, and the block
-//! directory (12 bytes for a block), however long the archive is. They read
-//! and write the same archives, byte for byte.
+//! directory (12 bytes for a block), however long the archive is.
+//!
+//! The coded bytes an [`ArchiveWriter`] and [`compress`] put out are the
+//! same, except that [`compress`] marks the parallel flag in the header
+//! when it was built with that feature (and the header CRC changes with
+//! it): the writer does not, because it codes blocks one at a time. Both
+//! archives decode to the same plain bytes.
 //!
 //! ```
 //! use std::io::{Cursor, Read, Write};
@@ -32,17 +37,18 @@
 //!   byte, and its output must be able to seek: the directory is filled in
 //!   at the end. A length that is not known, or an output that cannot
 //!   seek, needs [`Encoder`] and a framing of the caller's own.
-//! - Blocks are always packed. The format has no mark for a block kept as
-//!   plain bytes.
+//! - A block that would not get shorter is written as it is, behind a byte
+//!   that says so (format version 2). A reader takes archives of version 1
+//!   too, in which every block is packed.
 
 use std::io::{self, Read, Seek, SeekFrom, Write};
 
-use crate::codec::{BlockKind, Decoder, Encoder};
+use crate::codec::{Decoder, Encoder};
 use crate::compress::CompressOptions;
 use crate::decompress::DecodeLimits;
 use crate::format::{
     crc32, parse_base, write_header, BlockEntry, DirectoryCheck, PpmoHeader, DIR_ENTRY_LEN,
-    HEADER_BASE_LEN,
+    HEADER_BASE_LEN, VERSION,
 };
 use crate::info::ArchiveInfo;
 use crate::EngineError;
@@ -134,6 +140,7 @@ impl<W: Write + Seek> ArchiveWriter<W> {
 
         let start = inner.stream_position()?;
         let header = PpmoHeader {
+            version: VERSION,
             flags: 0,
             block_count,
             original_size,
@@ -166,7 +173,8 @@ impl<W: Write + Seek> ArchiveWriter<W> {
     /// Compresses the block that was filled and writes it out. After an
     /// error the writer has failed for good.
     fn write_block(&mut self) -> io::Result<()> {
-        self.encoder.pack_block(&self.block, &mut self.packed);
+        self.encoder
+            .archive_block(VERSION, &self.block, &mut self.packed);
         let Ok(compressed_len) = u32::try_from(self.packed.len()) else {
             // A block close to 4 GiB of data that does not compress.
             self.failed = true;
@@ -465,8 +473,8 @@ impl<R: Read> ArchiveReader<R> {
         if (got as u64) < wanted {
             return Err(EngineError::Truncated);
         }
-        self.decoder.decompress_block(
-            BlockKind::Packed,
+        self.decoder.archive_block(
+            self.header.version,
             &self.packed,
             entry.uncompressed_len as usize,
             &mut self.plain,

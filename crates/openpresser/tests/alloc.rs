@@ -38,6 +38,7 @@ static ALLOCATOR: Watching = Watching;
 /// A one-block archive around `block`, which claims `claimed` bytes.
 fn archive_around(block: &[u8], claimed: u32) -> Vec<u8> {
     let header = PpmoHeader {
+        version: openpresser::format::VERSION_1,
         flags: 0,
         block_count: 1,
         original_size: claimed as u64,
@@ -131,6 +132,7 @@ fn a_block_is_refused_without_taking_the_memory_it_claims() {
     // 12 MB. No memory is taken for it on the header's word, by either way
     // in. Allowed: 64 KiB (a reader's own buffers are a few kilobytes).
     let header = PpmoHeader {
+        version: openpresser::format::VERSION,
         flags: 0,
         block_count: 1_000_000,
         original_size: 1_000_000,
@@ -148,4 +150,85 @@ fn a_block_is_refused_without_taking_the_memory_it_claims() {
     let largest = LARGEST.load(Ordering::Relaxed);
     assert!(matches!(reader, Err(EngineError::Truncated)));
     assert!(largest < 64 * 1024, "one request of {largest} bytes");
+    // 4. Format version 2: a packed block of 44 bytes that says it holds
+    // 16 million, and really makes 259 (one byte, and one copy of 258).
+    // The output is given room for what 44 bytes of input can stand for at
+    // the most, 1,032 bytes for each, and not for the claim.
+    // Allowed: 256 KiB.
+    let claimed: u32 = 16_000_000;
+    let mut block = vec![1u8]; // packed
+    let mut maps = [0u8; 40];
+    for symbol in [0usize, 256, 285] {
+        maps[symbol / 8] |= 1 << (symbol % 8);
+    }
+    maps[36] |= 1; // distance symbol 0: one byte back
+    block.extend_from_slice(&maps);
+    // Code lengths: byte 0 two bits, the end two, "copy 258" one; the
+    // distance one. So "copy 258" is `0`, byte 0 is `10`, the end is `11`.
+    block.extend_from_slice(&[0x22, 0x11]);
+    // Byte 0; copy 258 from one back; the end.
+    block.push(0b1000_1100);
+    let header = PpmoHeader {
+        version: openpresser::format::VERSION_2,
+        flags: 0,
+        block_count: 1,
+        original_size: claimed as u64,
+        block_size: claimed,
+    };
+    let entry = BlockEntry {
+        compressed_len: block.len() as u32,
+        uncompressed_len: claimed,
+        crc32: 0,
+    };
+    let mut archive = write_header(&header, &[entry]);
+    archive.extend_from_slice(&block);
+
+    let (answer, largest) = largest_request(&archive, &DecodeLimits::default());
+    assert!(matches!(answer, Err(EngineError::LengthMismatch)));
+    assert!(largest < 256 * 1024, "one request of {largest} bytes");
+
+    // The same block with the length it really makes is read.
+    let plain = vec![0u8; 259];
+    let header = PpmoHeader {
+        original_size: 259,
+        block_size: 259,
+        ..header
+    };
+    let entry = BlockEntry {
+        compressed_len: block.len() as u32,
+        uncompressed_len: 259,
+        crc32: openpresser::format::crc32(&plain),
+    };
+    let mut archive = write_header(&header, &[entry]);
+    archive.extend_from_slice(&block);
+    let (answer, _) = largest_request(&archive, &DecodeLimits::default());
+    assert!(answer.unwrap() == plain);
+
+    // 5. Format version 2: a block that says it holds 1,000 bytes, and
+    // whose 900 bytes of bits are 3,600 copies of 258 bytes each: 900 KB if
+    // they were carried out. A copy that would take the block past its
+    // length is refused before it is made, so the output never grows past
+    // the 1,000 bytes it was given room for. Allowed: 256 KiB (the largest
+    // request is a decode table, about 40 KB).
+    let claimed: u32 = 1000;
+    let mut block = block[..43].to_vec(); // the kind and the same tables
+    block.push(0b1000_0000); // byte 0, then copies
+    block.extend_from_slice(&[0u8; 899]);
+    let header = PpmoHeader {
+        version: openpresser::format::VERSION_2,
+        flags: 0,
+        block_count: 1,
+        original_size: claimed as u64,
+        block_size: claimed,
+    };
+    let entry = BlockEntry {
+        compressed_len: block.len() as u32,
+        uncompressed_len: claimed,
+        crc32: 0,
+    };
+    let mut archive = write_header(&header, &[entry]);
+    archive.extend_from_slice(&block);
+    let (answer, largest) = largest_request(&archive, &DecodeLimits::default());
+    assert!(matches!(answer, Err(EngineError::LengthMismatch)));
+    assert!(largest < 256 * 1024, "one request of {largest} bytes");
 }

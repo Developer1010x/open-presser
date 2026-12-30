@@ -47,8 +47,8 @@ fn input(max: usize) -> impl Strategy<Value = Vec<u8>> {
 }
 
 /// A block size and depth, and an input cut into at most twelve blocks.
-/// Every block costs a 32,768-entry table on each side today, so thousands
-/// of tiny blocks would make one case take minutes.
+/// Every block has tables of its own to make, so thousands of tiny blocks
+/// would make one case slow in a build without optimisation.
 fn case() -> impl Strategy<Value = (usize, usize, Vec<u8>)> {
     (block_size(), 0usize..=64).prop_flat_map(|(block_size, depth)| {
         let max = (block_size * 12).min(300_000);

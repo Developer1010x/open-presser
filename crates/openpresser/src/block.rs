@@ -1,6 +1,8 @@
-//! Block splitting and parallel compression.
+//! Block splitting and parallel compression, and the one-call forms of
+//! coding a block of format version 1.
 //!
-//! Per-block wire format:
+//! Per-block wire format of version 1 (version 2 is described in
+//! `docs/DESIGN.md` and written by [`Encoder`]):
 //!   [u32 LE pivot]
 //!   [u32 LE left_token_count]
 //!   [u16 LE Huffman table entry count]
@@ -8,7 +10,7 @@
 //!   [bitstream]                          — combined (left ++ right) Huffman-coded tokens
 
 use crate::{
-    codec::{BlockKind, Decoder, Encoder},
+    codec::{Decoder, Encoder},
     compress::CompressOptions,
     format::{crc32, BlockEntry},
     EngineError,
@@ -30,7 +32,7 @@ use crate::{
 /// ```
 pub fn compress_block(block: &[u8], opts: &CompressOptions) -> Vec<u8> {
     let mut out = Vec::new();
-    Encoder::new(opts.max_depth).pack_block(block, &mut out);
+    Encoder::new(opts.max_depth).pack_block_v1(block, &mut out);
     out
 }
 
@@ -48,7 +50,7 @@ pub fn decompress_block(
     uncompressed_len: usize,
 ) -> Result<Vec<u8>, EngineError> {
     let mut out = Vec::new();
-    Decoder::new().decompress_block(BlockKind::Packed, compressed, uncompressed_len, &mut out)?;
+    Decoder::new().decompress_block_v1(compressed, uncompressed_len, &mut out)?;
     Ok(out)
 }
 
@@ -62,13 +64,13 @@ pub(crate) fn split_into_blocks(data: &[u8], block_size: usize) -> Vec<&[u8]> {
 }
 
 /// One encoder for all the blocks, on this thread.
-fn compress_in_turn(blocks: &[&[u8]], opts: &CompressOptions) -> Vec<Vec<u8>> {
+fn compress_in_turn(blocks: &[&[u8]], opts: &CompressOptions, version: u8) -> Vec<Vec<u8>> {
     let mut encoder = Encoder::new(opts.max_depth);
     blocks
         .iter()
         .map(|block| {
             let mut out = Vec::new();
-            encoder.pack_block(block, &mut out);
+            encoder.archive_block(version, block, &mut out);
             // The buffer was given room for the worst case.
             out.shrink_to_fit();
             out
@@ -77,7 +79,7 @@ fn compress_in_turn(blocks: &[&[u8]], opts: &CompressOptions) -> Vec<Vec<u8>> {
 }
 
 #[cfg(feature = "parallel")]
-fn compress_each(blocks: &[&[u8]], opts: &CompressOptions) -> Vec<Vec<u8>> {
+fn compress_each(blocks: &[&[u8]], opts: &CompressOptions, version: u8) -> Vec<Vec<u8>> {
     if opts.parallel && blocks.len() > 1 {
         use rayon::prelude::*;
         // One encoder for each piece of work the thread pool cuts the list
@@ -88,22 +90,22 @@ fn compress_each(blocks: &[&[u8]], opts: &CompressOptions) -> Vec<Vec<u8>> {
                 || Encoder::new(opts.max_depth),
                 |encoder, block| {
                     let mut out = Vec::new();
-                    encoder.pack_block(block, &mut out);
+                    encoder.archive_block(version, block, &mut out);
                     out.shrink_to_fit();
                     out
                 },
             )
             .collect()
     } else {
-        compress_in_turn(blocks, opts)
+        compress_in_turn(blocks, opts, version)
     }
 }
 
 /// Without the `parallel` feature every block is compressed on this thread,
 /// whatever the options ask for. The bytes produced are the same.
 #[cfg(not(feature = "parallel"))]
-fn compress_each(blocks: &[&[u8]], opts: &CompressOptions) -> Vec<Vec<u8>> {
-    compress_in_turn(blocks, opts)
+fn compress_each(blocks: &[&[u8]], opts: &CompressOptions, version: u8) -> Vec<Vec<u8>> {
+    compress_in_turn(blocks, opts, version)
 }
 
 /// Compress all blocks, optionally in parallel.
@@ -111,8 +113,9 @@ fn compress_each(blocks: &[&[u8]], opts: &CompressOptions) -> Vec<Vec<u8>> {
 pub(crate) fn compress_blocks(
     blocks: &[&[u8]],
     opts: &CompressOptions,
+    version: u8,
 ) -> (Vec<Vec<u8>>, Vec<BlockEntry>) {
-    let compressed = compress_each(blocks, opts);
+    let compressed = compress_each(blocks, opts, version);
 
     let entries: Vec<BlockEntry> = compressed
         .iter()

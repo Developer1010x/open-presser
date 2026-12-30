@@ -17,10 +17,10 @@ compiles it. The library is built there without its `parallel` feature.
 | Target | Input | What must hold |
 |---|---|---|
 | `decompress` | any bytes, as a whole archive | `decompress_with_limits`, `verify_with_limits` and `inspect` all answer; the first two agree; what decodes is as long as its header says; `ArchiveReader`, given the same bytes as a stream, gives the same bytes or refuses too |
-| `decompress_block` | three bytes of expected length, then a block | an `Ok` is exactly the expected length. No checksum stands in front of a block, so every byte reaches the decoder. A `Decoder` kept for the whole run answers as a fresh one does |
-| `deserialise_table` | a code table, then bits | a table that is accepted can be used to read tokens, and never more of them than asked for |
-| `roundtrip` | two bytes choosing block size and depth, then data | what `compress` makes is accepted and comes back byte for byte; `ArchiveWriter` makes the same archive; `Encoder` makes the same blocks, used once or many times |
-| `structured` | one byte choosing a valid archive, then "set this byte to that value" changes | as `decompress`. The header checksum is recomputed after the changes, so they reach the code behind that check, which random bytes almost never do |
+| `decompress_block` | three bytes of expected length, then a block | the bytes are tried as a packed block of version 1 and as one of version 2. An `Ok` is exactly the expected length. No checksum stands in front of a block, so every byte reaches the decoder. A `Decoder` kept for the whole run answers as a fresh one does, for both |
+| `deserialise_table` | a code table of version 1, then bits | a table that is accepted can be used to read tokens, and never more of them than asked for |
+| `roundtrip` | two bytes choosing block size and depth, then data | what `compress` and `compress_v1` make is accepted and comes back byte for byte; `ArchiveWriter` makes the same archive; `Encoder` makes the same blocks, used once or many times |
+| `structured` | one byte choosing a valid archive (seven of version 2, the same seven of version 1), then "set this byte to that value" changes | as `decompress`. The header checksum is recomputed after the changes, so they reach the code behind that check, which random bytes almost never do |
 
 What each target does is written once, in `fuzz/checks.rs`. The targets in
 `fuzz/fuzz_targets/` only hand their input to it.
@@ -90,6 +90,50 @@ the fuzz jobs of a pull request that changed nothing. Move the date on
 purpose, in both workflow files and here.
 
 ## Runs
+
+### 30 December 2026: one hour for each target on format version 2, no finding
+
+B13 added format version 2: a block is kept as it is or packed, a packed
+block has two code tables and coded distances, and it is decoded in one
+pass. The reader of version 1 stays. The record below is for that code. The
+targets were extended for it: `decompress_block` tries every input as a
+packed block of each version; `roundtrip` writes and reads an archive of
+each version, and codes a block in both forms; `structured` starts from
+fourteen archives, seven of each version. Seeds in the form of version 2
+were added for `decompress` and `decompress_block`.
+
+| | |
+|---|---|
+| Code | the branch `feat/bhavana-b13-codec-v2` at the commit "review: what three readings of the codec v2 branch found" (`77f7a40`). After it the branch changed one bound in a test, documents, and one comment line in the library |
+| Compiler | rustc 1.103.0-nightly (087137af9 2026-12-26) |
+| Tool | cargo-fuzz 0.13.2 |
+| Machine | Linux 7.0.0-48-generic, x86_64, 8 cores, one run at a time |
+| Command | as under "How to run it", with `-max_total_time=3600`, and `-max_len=200000` for `roundtrip` |
+
+| Target | Executions | Seconds | Peak memory | Slowest input | Findings |
+|---|---|---|---|---|---|
+| `structured` | 3,952,810 | 3,601 | 208 MB | under 1 s | 0 |
+| `decompress` | 11,264,952 | 3,601 | 249 MB | under 1 s | 0 |
+| `decompress_block` | 16,161,200 | 3,601 | 241 MB | under 1 s | 0 |
+| `deserialise_table` | 52,618,351 | 3,601 | 219 MB | under 1 s | 0 |
+| `roundtrip` | 11,717 | 3,601 | 300 MB | under 1 s | 0 |
+
+84,009,030 executions in all. No crash, no timeout, no run over the memory
+limit, and no difference between a kept decoder and a fresh one, or between
+the stream reader and `decompress`. The machine did not sleep during any of
+them.
+
+`roundtrip` made far fewer executions than the others, and fewer than in the
+run of 29 December (about 3 a second against 11): each input is now
+compressed and read back in both versions, and the inputs it had kept from
+earlier runs are large. Of the inputs it keeps, 69 hold at least one full
+block of the default size. `deserialise_table` reads a code table of version
+1 only; the tables of version 2 are reached through `decompress_block` and
+the three targets that read archives.
+
+A first batch on this branch was stopped after 8 minutes, when a review asked
+for changes to the library; it had found nothing. The record above is of the
+batch started after those were made.
 
 ### 29 December 2026: one hour for each target on the rebuilt codec, no finding
 
@@ -188,6 +232,7 @@ in 5 milliseconds, so it was the sleep and not the decoder. That run did about
   are none. An hour for each target is the bar this project set, not an end.
 - Anything about 32-bit machines, or any platform but 64-bit Linux: the runs
   were made there only.
-- Anything about speed. `roundtrip` is slow (about 9 executions a second)
-  because every block costs a 32,768-entry table on each side; it will have
-  tried far fewer inputs than the others.
+- Anything about speed. `roundtrip` was slow in the runs of the version 1
+  code (about 9 executions a second), because every block cost a
+  32,768-entry table on each side; it tried far fewer inputs than the
+  others.

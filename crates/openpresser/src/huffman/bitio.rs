@@ -30,7 +30,7 @@ impl BitWriter {
 
     /// A writer that adds its bytes to the end of `buf`, in the memory `buf`
     /// already has. [`finish`](Self::finish) hands the buffer back.
-    pub(super) fn appending_to(buf: Vec<u8>) -> Self {
+    pub(crate) fn appending_to(buf: Vec<u8>) -> Self {
         BitWriter {
             buf,
             acc: 0,
@@ -80,6 +80,46 @@ impl<'a> BitReader<'a> {
         }
     }
 
+    /// Brings the accumulator up to at least 57 bits, or to all the bits
+    /// that are left. After it, [`peek32_filled`](Self::peek32_filled) and
+    /// [`take`](Self::take) can be used for up to 57 bits together without
+    /// looking at the input again.
+    #[inline]
+    pub(crate) fn fill(&mut self) {
+        self.refill();
+    }
+
+    /// [`peek32`](Self::peek32) without filling first.
+    #[inline]
+    pub(crate) fn peek32_filled(&self) -> u32 {
+        if self.bits >= 32 {
+            (self.acc >> (self.bits - 32)) as u32
+        } else {
+            (self.acc << (32 - self.bits)) as u32
+        }
+    }
+
+    /// Takes `n` bits (at most 16) out of the accumulator, without filling
+    /// first. [`EngineError::Truncated`] if it does not hold that many:
+    /// after [`fill`](Self::fill) that means the input has ended.
+    #[inline]
+    pub(crate) fn take(&mut self, n: u8) -> Result<u32, EngineError> {
+        // Nothing asked for: nothing taken. (With a full accumulator the
+        // shifts below would be by 64 bits, which is not allowed.)
+        if n == 0 {
+            return Ok(0);
+        }
+        let n = u32::from(n);
+        if n > self.bits {
+            return Err(EngineError::Truncated);
+        }
+        self.bits -= n;
+        let value = (self.acc >> self.bits) as u32 & ((1u32 << n) - 1);
+        self.acc &= (1u64 << self.bits) - 1;
+        Ok(value)
+    }
+
+    #[inline]
     fn refill(&mut self) {
         while self.bits <= 56 && self.pos < self.data.len() {
             self.acc = (self.acc << 8) | self.data[self.pos] as u64;
@@ -115,12 +155,17 @@ impl<'a> BitReader<'a> {
     /// How many bits are left to read, in the accumulator and behind it.
     /// In 64 bits: on a 32-bit machine a slice can hold more bits than a
     /// `usize` can count.
-    pub(super) fn bits_left(&self) -> u64 {
+    pub(crate) fn bits_left(&self) -> u64 {
         u64::from(self.bits) + (self.data.len() - self.pos) as u64 * 8
     }
 
     /// Read exactly `n` bits as a u32.
     pub fn read_bits(&mut self, n: u8) -> Result<u32, EngineError> {
+        // Nothing asked for: nothing read. (With a full accumulator the
+        // shifts below would be by 64 bits, which is not allowed.)
+        if n == 0 {
+            return Ok(0);
+        }
         self.refill();
         if self.bits < n as u32 {
             return Err(EngineError::Truncated);

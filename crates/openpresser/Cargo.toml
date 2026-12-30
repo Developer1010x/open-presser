@@ -1,6 +1,6 @@
 [package]
 name         = "openpresser"
-description  = "PPMO: a lossless block compressor (LZ77 matching from a pivot, then Huffman coding)"
+description  = "PPMO: a lossless block compressor (LZ77 matching, then Huffman coding, in independent blocks)"
 version.workspace      = true
 edition.workspace      = true
 rust-version.workspace = true

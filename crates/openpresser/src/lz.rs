@@ -160,6 +160,61 @@ pub fn tokenise(data: &[u8], max_depth: usize) -> Vec<Token> {
     tokens
 }
 
+/// A match this long is taken as it is: the next position is not tried.
+const LAZY_LIMIT: u16 = 32;
+
+/// As [`tokenise_into`], but before a match is taken the next position is
+/// tried too. If a longer match starts there, the byte here goes out as a
+/// literal and the longer match is used (and is itself tried against the
+/// position after it). This is "lazy matching", as zlib does it.
+pub(crate) fn tokenise_lazy_into(
+    chain: &mut HashChain,
+    data: &[u8],
+    max_depth: usize,
+    tokens: &mut Vec<Token>,
+) {
+    chain.reset(data.len(), max_depth);
+    let mut pos = 0;
+    // The match found at `pos` on the turn before, when `pos` was the
+    // "next position". `pos` is in the chain already then.
+    let mut found_ahead: Option<(u16, u16)> = None;
+
+    while pos < data.len() {
+        let here = found_ahead.take().or_else(|| {
+            chain.insert(data, pos);
+            chain.find_longest_match_forward(data, pos)
+        });
+        let Some((distance, length)) = here else {
+            tokens.push(Token::Literal(data[pos]));
+            pos += 1;
+            continue;
+        };
+
+        // How many of the positions the match covers are in the chain.
+        let mut inserted = 1;
+        if length < LAZY_LIMIT && pos + 1 < data.len() {
+            chain.insert(data, pos + 1);
+            inserted = 2;
+            if let Some((next_distance, next_length)) =
+                chain.find_longest_match_forward(data, pos + 1)
+            {
+                if next_length > length {
+                    tokens.push(Token::Literal(data[pos]));
+                    pos += 1;
+                    found_ahead = Some((next_distance, next_length));
+                    continue;
+                }
+            }
+        }
+        tokens.push(Token::Match { distance, length });
+        // `pos + length <= data.len()`: the search never looks past the end.
+        for i in inserted..length as usize {
+            chain.insert(data, pos + i);
+        }
+        pos += length as usize;
+    }
+}
+
 /// [`tokenise`] with a chain and a token list of the caller's, both used
 /// again from block to block. The tokens are added to the end of `tokens`.
 pub(crate) fn tokenise_into(
@@ -313,5 +368,45 @@ mod tests {
         let tokens = tokenise(&data, 32);
         let out = detokenise(&tokens, data.len()).unwrap();
         assert_eq!(out, data);
+    }
+
+    /// Where taking the first match is not the best: at `a` the four bytes
+    /// `abcd` are found, and one byte on, the six bytes `bcdefg`. The lazy
+    /// tokeniser lets the `a` go as a literal and takes the six; the plain
+    /// one takes the four and has three bytes left over.
+    #[test]
+    fn lazy_matching_takes_the_longer_match_one_byte_on() {
+        let data = b"abcd1234bcdefg5678abcdefg";
+        let mut chain = HashChain::new(data.len(), 32);
+
+        let mut plain = Vec::new();
+        tokenise_into(&mut chain, data, 32, &mut plain);
+        assert_eq!(
+            plain[plain.len() - 4..],
+            [
+                Token::Match {
+                    distance: 18,
+                    length: 4
+                },
+                Token::Literal(b'e'),
+                Token::Literal(b'f'),
+                Token::Literal(b'g'),
+            ]
+        );
+
+        let mut lazy = Vec::new();
+        tokenise_lazy_into(&mut chain, data, 32, &mut lazy);
+        assert_eq!(
+            lazy[lazy.len() - 2..],
+            [
+                Token::Literal(b'a'),
+                Token::Match {
+                    distance: 11,
+                    length: 6
+                },
+            ]
+        );
+        assert_eq!(detokenise(&lazy, data.len()).unwrap(), data);
+        assert_eq!(lazy.len() + 2, plain.len());
     }
 }

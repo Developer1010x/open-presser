@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Makes the files `docs/BENCH.md` is measured on, in target/bench-corpus/.
+#
+# Everything comes from public sources at a fixed commit, so the input to
+# the compressor is the same on every machine: `git archive` is reproducible
+# for a commit, and `source.tar` and `docs.tar` are byte-identical across
+# platforms. `source.tar.gz` depends on the local gzip and so differs
+# between platforms; the sizes in `docs/BENCH.md` were taken on Ubuntu
+# 24.04 with its default gzip.
+#
+#   source.tar     the Rust source tree of open-play (its `crates/` folder)
+#   docs.tar       the documents of open-play (its `docs/` folder)
+#   source.tar.gz  source.tar compressed with gzip: data that is compressed
+#                  already, as a zip file or a photo is
+#
+# Usage: scripts/bench-corpus [path to a clone of open-play]
+# Without a path, open-play is cloned into target/bench-corpus/open-play.
+set -euo pipefail
+
+# The commit of https://github.com/Developer1010x/open-play that is archived.
+COMMIT=b3340511ea8d30fedefcc72291ec800442f4749a
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+out="$root/target/bench-corpus"
+mkdir -p "$out"
+
+clone="${1:-}"
+if [ -z "$clone" ]; then
+  clone="$out/open-play"
+  if [ ! -d "$clone/.git" ]; then
+    git clone --quiet https://github.com/Developer1010x/open-play "$clone"
+  fi
+fi
+if ! git -C "$clone" cat-file -e "$COMMIT^{commit}" 2>/dev/null; then
+  git -C "$clone" fetch --quiet origin
+fi
+full="$(git -C "$clone" rev-parse "$COMMIT^{commit}")"
+
+# `git archive` writes the same bytes for the same commit on every machine.
+git -C "$clone" archive --format=tar "$full" crates > "$out/source.tar"
+git -C "$clone" archive --format=tar "$full" docs > "$out/docs.tar"
+# -n: no file name or time in the header, so the bytes do not depend on when.
+gzip -n -9 < "$out/source.tar" > "$out/source.tar.gz"
+
+echo "open-play $full"
+for f in source.tar docs.tar source.tar.gz; do
+  printf '%-14s %10d bytes\n' "$f" "$(wc -c < "$out/$f")"
+done

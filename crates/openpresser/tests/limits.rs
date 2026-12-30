@@ -56,6 +56,7 @@ fn the_plain_calls_use_the_default_limits() {
 
     let big_block = DecodeLimits::default().max_block_bytes as u32 + 1;
     let header = PpmoHeader {
+        version: openpresser::format::VERSION_1,
         flags: 0,
         block_count: 1,
         original_size: big_block as u64,
@@ -87,8 +88,8 @@ fn the_plain_calls_use_the_default_limits() {
 /// one byte up, so that blocks of every small length and a last block of
 /// every remainder occur.
 ///
-/// Kept small on purpose: every block costs a 32,768-entry table on each
-/// side today, so thousands of one-byte blocks are slow to make and to read.
+/// Kept small on purpose: every block has tables of its own to make, so
+/// thousands of one-byte blocks are slow in a build without optimisation.
 #[test]
 fn what_the_compressor_makes_is_accepted_in_every_small_shape() {
     let text = b"the cat and the dog and the cat and the bird. ";

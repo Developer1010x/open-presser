@@ -286,6 +286,7 @@ impl Read for Endless {
 #[test]
 fn a_directory_without_end_is_refused_from_the_header() {
     let header = PpmoHeader {
+        version: openpresser::format::VERSION,
         flags: 0,
         block_count: u32::MAX,
         original_size: u32::MAX as u64,
@@ -324,6 +325,7 @@ fn a_directory_without_end_is_refused_from_the_header() {
 #[test]
 fn a_block_stored_in_more_bytes_than_it_can_take_is_refused() {
     let header = PpmoHeader {
+        version: openpresser::format::VERSION,
         flags: 0,
         block_count: 1,
         original_size: 10,

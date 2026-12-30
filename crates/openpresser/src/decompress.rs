@@ -1,7 +1,7 @@
 //! Top-level decompress() entry point, and the limits a caller sets.
 
 use crate::{
-    codec::{BlockKind, Decoder},
+    codec::Decoder,
     format::{crc32, parse_base, read_header, PpmoHeader, HEADER_BASE_LEN},
     EngineError,
 };
@@ -12,12 +12,13 @@ use crate::{
 /// limits are checked against the header before any block is decoded, so a
 /// small input cannot make the decoder take a large amount of memory.
 ///
-/// Decoding is safe without them too, in the sense that memory is taken only
-/// for what was really decoded, never on a number in the header alone. But a
-/// valid archive can still expand a great deal (text of one repeated byte
-/// shrinks more than a hundred times), and while a block is decoded its list
-/// of tokens can take several times the block's size. Only the caller knows
-/// how much is too much.
+/// Decoding is safe without them too, in the sense that memory is never
+/// taken on a number in the header alone: what a block is given is bounded
+/// by the bytes of it that are really there (at most 1,032 bytes of room
+/// for each). But a valid archive can still expand that much, and a block
+/// of format version 1 is decoded through a list of tokens that can take
+/// several times the block's size. Only the caller knows how much is too
+/// much.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct DecodeLimits {
@@ -99,7 +100,15 @@ impl Default for DecodeLimits {
 /// the default [`DecodeLimits`].
 ///
 /// Any input gives `Ok` or `Err`: there is no input that makes this panic,
-/// loop without end, or take memory beyond the limits.
+/// loop without end, or decode more bytes than the limits allow.
+///
+/// `max_total_bytes` is a bound on the number of plain bytes produced, not
+/// on peak memory: the output buffer grows one block at a time, and the
+/// standard library may hand back more capacity than asked for (what
+/// `try_reserve` does in practice). For a short-lived call that is the
+/// buffer's size; a decoder reused many times may hold more capacity
+/// between calls. Peak memory is within two times the decoded length plus
+/// one block of working memory.
 pub fn decompress(input: &[u8]) -> Result<Vec<u8>, EngineError> {
     decompress_with_limits(input, &DecodeLimits::default())
 }
@@ -153,15 +162,15 @@ pub(crate) fn for_each_block(
         return Err(EngineError::Truncated);
     };
     limits.check(&parse_base(base)?)?;
-    let (_, directory, mut data_offset) = read_header(input)?;
+    let (header, directory, mut data_offset) = read_header(input)?;
 
     let mut decoder = Decoder::new();
     let mut raw = Vec::new();
     for entry in &directory {
         // `read_header` has checked that the blocks fill the input exactly.
         let end = data_offset + entry.compressed_len as usize;
-        decoder.decompress_block(
-            BlockKind::Packed,
+        decoder.archive_block(
+            header.version,
             &input[data_offset..end],
             entry.uncompressed_len as usize,
             &mut raw,
