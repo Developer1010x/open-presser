@@ -22,10 +22,7 @@ fn refused<T>(result: Result<T, openpresser::EngineError>) {
 /// that version, which every build keeps. `tests/v2.rs` has the same for
 /// version 2.
 fn archive_of(data: &[u8]) -> Vec<u8> {
-    let opts = CompressOptions {
-        parallel: false,
-        ..Default::default()
-    };
+    let opts = CompressOptions::default().with_parallel(false);
     compress_v1(data, &opts).unwrap()
 }
 

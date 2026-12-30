@@ -24,6 +24,10 @@ checked and then written.
 
 ## Modules
 
+The public API is what the crate root exports. `block`, `format`, `huffman`
+and `lz` are public for the tests, fuzz targets and command line tool only,
+and hidden from the documentation. The other modules are private.
+
 | Module | Responsibility |
 |--------|----------------|
 | `openpresser::compress` | Options and the top-level `compress` |

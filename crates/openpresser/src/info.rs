@@ -29,8 +29,7 @@ use crate::{
 pub struct ArchiveInfo {
     /// PPMO format version byte.
     pub version: u8,
-    /// `true` if the archive header has [`FLAG_PARALLEL`](crate::format::FLAG_PARALLEL)
-    /// set, i.e. the compressor was asked to run its block pass in parallel.
+    /// `true` if bit 0 of the archive header's flags is set, i.e. the compressor was asked to run its block pass in parallel.
     pub parallel: bool,
     /// Number of blocks in the archive.
     pub block_count: u32,

@@ -63,7 +63,7 @@ proptest! {
 
     #[test]
     fn what_goes_in_comes_out((block_size, max_depth, plain) in case()) {
-        let options = CompressOptions { block_size, max_depth, parallel: false };
+        let options = CompressOptions::default().with_block_size(block_size).with_max_depth(max_depth).with_parallel(false);
         let archive = compress(&plain, &options).unwrap();
 
         let info = inspect(&archive).unwrap();
@@ -120,7 +120,7 @@ proptest! {
     fn the_limits_bind_at_the_size_of_the_input(
         (block_size, max_depth, plain) in case().prop_filter("not empty", |(_, _, p)| !p.is_empty())
     ) {
-        let options = CompressOptions { block_size, max_depth, parallel: false };
+        let options = CompressOptions::default().with_block_size(block_size).with_max_depth(max_depth).with_parallel(false);
         let archive = compress(&plain, &options).unwrap();
 
         let too_small = DecodeLimits::new(block_size, plain.len() as u64 - 1);

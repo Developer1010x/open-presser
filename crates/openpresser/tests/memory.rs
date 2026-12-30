@@ -132,10 +132,7 @@ impl Write for Comparing {
 /// and returns `(archive length, most held writing, most held reading)`.
 fn there_and_back(len: u64, name: &str) -> (u64, usize, usize) {
     let path = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let options = CompressOptions {
-        parallel: false,
-        ..CompressOptions::default()
-    };
+    let options = CompressOptions::default().with_parallel(false);
 
     let (archive_len, writing) = most_held(|| {
         let output = BufWriter::new(File::create(&path).unwrap());

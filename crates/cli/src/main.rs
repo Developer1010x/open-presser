@@ -198,12 +198,11 @@ fn refuse_same_file(input: &Path, output: &Path) -> Result<()> {
 
 fn cmd_compress(input: &Path, output: &Path, block_kb: usize, depth: usize) -> Result<()> {
     refuse_same_file(input, output)?;
-    let opts = CompressOptions {
-        // A size that does not fit is given as it is; the library refuses it.
-        block_size: block_kb.saturating_mul(1024),
-        max_depth: depth,
-        parallel: false,
-    };
+    // A size that does not fit is given as it is; the library refuses it.
+    let opts = CompressOptions::default()
+        .with_block_size(block_kb.saturating_mul(1024))
+        .with_max_depth(depth)
+        .with_parallel(false);
     // Options the library refuses are refused before anything is read.
     compress(&[], &opts).context("compression failed")?;
 
@@ -450,10 +449,7 @@ fn cmd_compare(iters: usize, files: &[PathBuf]) -> Result<()> {
     type Pack = Box<dyn Fn(&[u8]) -> Result<Vec<u8>>>;
     let ppmo = |parallel: bool| -> Pack {
         Box::new(move |data| {
-            let opts = CompressOptions {
-                parallel,
-                ..CompressOptions::default()
-            };
+            let opts = CompressOptions::default().with_parallel(parallel);
             compress(data, &opts).context("compression failed")
         })
     };

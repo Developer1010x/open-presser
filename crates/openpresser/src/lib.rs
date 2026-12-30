@@ -11,15 +11,21 @@
 //! assert_eq!(original, b"hello world");
 //! ```
 //!
-//! # Module map
+//! # What is here
 //!
-//! The pipeline is [`compress`](compress::compress) → [`block`] (split
-//! into blocks) → [`codec`] (one block: [`Encoder`], [`Decoder`]) → [`lz`]
-//! (hash-chain LZ77) → [`huffman`] (codes and bitstream); [`format`] frames
-//! the archive. [`decompress`](decompress::decompress) walks the same
-//! pipeline back the other way, [`stream`] does both through `Write` and
-//! `Read`, and [`info`] inspects or verifies an archive without returning
-//! the decompressed bytes.
+//! - A whole input at once: [`compress`](fn@compress) and
+//!   [`decompress`](fn@decompress), with [`CompressOptions`] and
+//!   [`DecodeLimits`].
+//! - An archive through `Write` and `Read`, one block in memory:
+//!   [`ArchiveWriter`], [`ArchiveReader`], [`compress_stream`] and
+//!   [`decompress_stream`].
+//! - One block at a time, for a caller with a framing of its own:
+//!   [`Encoder`], [`Decoder`] and [`BlockKind`].
+//! - An archive's metadata and integrity: [`inspect`] and [`verify`].
+//!
+//! The byte layout is in `docs/FORMAT.md` in the repository. Modules that
+//! are hidden from this documentation serve the project's own tests, fuzz
+//! targets and command line tool, and may change in any release.
 //!
 //! Archives are written in format version 2. Version 1, which split each
 //! block at a pivot (the "middle-out" of the name), is still read, and
@@ -32,17 +38,26 @@
 //! it the same bytes are produced on one thread.
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
+// Hidden: the tests and fuzz targets code single version 1 blocks with it.
+#[doc(hidden)]
 pub mod block;
-pub mod codec;
-pub mod compress;
-pub mod decompress;
+mod codec;
+mod compress;
+mod decompress;
+// Hidden: the tests, fuzz targets and CLI build and measure headers with it.
+#[doc(hidden)]
 pub mod format;
+// Hidden: the tests and fuzz targets build blocks by hand with it.
+#[doc(hidden)]
 pub mod huffman;
-pub mod info;
+mod info;
+// Hidden: the tests build blocks by hand from its tokens.
+#[doc(hidden)]
 pub mod lz;
 pub(crate) mod middle_out;
-pub mod stream;
+mod stream;
 mod v2;
 
 pub use codec::{BlockKind, Decoder, Encoder};

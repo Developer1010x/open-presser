@@ -10,11 +10,10 @@ use openpresser::{
 };
 
 fn options(block_size: usize) -> CompressOptions {
-    CompressOptions {
-        block_size,
-        max_depth: 32,
-        parallel: false,
-    }
+    CompressOptions::default()
+        .with_block_size(block_size)
+        .with_max_depth(32)
+        .with_parallel(false)
 }
 
 fn text(len: usize) -> Vec<u8> {
@@ -578,10 +577,7 @@ fn short_and_interrupted_reads_change_nothing() {
 #[test]
 fn a_writer_and_compress_with_threads_differ_only_in_the_flag() {
     let plain = text(200_000);
-    let with_threads = CompressOptions {
-        parallel: true,
-        ..options(65536)
-    };
+    let with_threads = options(65536).with_parallel(true);
     let from_compress = compress(&plain, &with_threads).unwrap();
     let mut from_writer = Cursor::new(Vec::new());
     compress_stream(

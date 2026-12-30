@@ -121,11 +121,10 @@ fn the_compressor_still_makes_the_same_archives() {
         // With threads and without must give the same blocks; the header
         // says which was asked for, so the two archives differ in that bit.
         for parallel in [false, true] {
-            let options = CompressOptions {
-                block_size,
-                max_depth,
-                parallel,
-            };
+            let options = CompressOptions::default()
+                .with_block_size(block_size)
+                .with_max_depth(max_depth)
+                .with_parallel(parallel);
             let made = compress_v1(&plain, &options).unwrap();
             let file = folder.join(format!(
                 "{name}{}.ppmo",
@@ -171,11 +170,10 @@ fn archives_of_version_2_made_once_are_still_read() {
     for (name, plain, block_size, max_depth) in cases() {
         let file = folder.join(format!("v2-{name}.ppmo"));
         if std::env::var_os("OPENPRESSER_WRITE_GOLDEN_V2").is_some() {
-            let options = CompressOptions {
-                block_size,
-                max_depth,
-                parallel: false,
-            };
+            let options = CompressOptions::default()
+                .with_block_size(block_size)
+                .with_max_depth(max_depth)
+                .with_parallel(false);
             std::fs::create_dir_all(&folder).unwrap();
             std::fs::write(&file, openpresser::compress(&plain, &options).unwrap()).unwrap();
             continue;
@@ -207,11 +205,10 @@ fn the_sample_text_still_compresses_to_the_same_bytes() {
 
     let mut lines = String::new();
     for (max_depth, parallel) in [(32, false), (32, true), (4, false)] {
-        let options = CompressOptions {
-            block_size: 65536,
-            max_depth,
-            parallel,
-        };
+        let options = CompressOptions::default()
+            .with_block_size(65536)
+            .with_max_depth(max_depth)
+            .with_parallel(parallel);
         let made = compress_v1(&plain, &options).unwrap();
         // The header is written out, and only what follows it is summed. A
         // CRC over the whole archive could not see a change in the header:

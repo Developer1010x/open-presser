@@ -4,10 +4,7 @@
 use openpresser::{compress, decompress, CompressOptions};
 
 fn round_trip(data: &[u8], parallel: bool) {
-    let opts = CompressOptions {
-        parallel,
-        ..Default::default()
-    };
+    let opts = CompressOptions::default().with_parallel(parallel);
     let compressed = compress(data, &opts).expect("compress failed");
     let recovered = decompress(&compressed).expect("decompress failed");
     assert_eq!(
@@ -66,14 +63,8 @@ fn parallel_equals_sequential() {
         .map(|i| (i.wrapping_mul(6364136223846793005) >> 56) as u8)
         .collect();
 
-    let seq_opts = CompressOptions {
-        parallel: false,
-        ..Default::default()
-    };
-    let par_opts = CompressOptions {
-        parallel: true,
-        ..Default::default()
-    };
+    let seq_opts = CompressOptions::default().with_parallel(false);
+    let par_opts = CompressOptions::default().with_parallel(true);
 
     let seq_compressed = compress(&data, &seq_opts).unwrap();
     let par_compressed = compress(&data, &par_opts).unwrap();

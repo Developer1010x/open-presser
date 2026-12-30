@@ -223,13 +223,16 @@ block of that length or shorter takes none.
 | `max_depth`  | `32`    | Hash-chain entries examined per position.      |
 | `parallel`   | `true`  | Compress blocks in parallel via `rayon`. Used by `compress` only: the stream writer and `Encoder` take one block at a time. |
 
+More options may be added, so build them from the default:
+`CompressOptions::default().with_block_size(256 * 1024)`.
+
 The first chain entry examined is the current position itself, so a depth of 0 or
 1 finds no matches.
 
 ### Input from somebody else
 
-`decompress`, `verify`, `inspect` and `block::decompress_block` answer any
-input with `Ok` or `Err`. An archive says how large it is, and that number is
+`decompress`, `verify`, `inspect` and `Decoder` answer any input with `Ok` or
+`Err`. An archive says how large it is, and that number is
 the sender's, so the caller sets how much one archive may take:
 
 ```rust

@@ -6,11 +6,9 @@ use openpresser::{
 };
 
 fn options(block_size: usize) -> CompressOptions {
-    CompressOptions {
-        parallel: false,
-        block_size,
-        ..Default::default()
-    }
+    CompressOptions::default()
+        .with_parallel(false)
+        .with_block_size(block_size)
 }
 
 #[test]

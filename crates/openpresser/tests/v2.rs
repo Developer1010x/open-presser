@@ -386,10 +386,7 @@ fn bytes_after_the_end_symbol_are_refused() {
 // ── whole archives ─────────────────────────────────────────────────────
 
 fn options() -> CompressOptions {
-    CompressOptions {
-        parallel: false,
-        ..Default::default()
-    }
+    CompressOptions::default().with_parallel(false)
 }
 
 fn text() -> Vec<u8> {
@@ -653,14 +650,7 @@ fn no_cut_and_no_changed_byte_makes_a_reader_fall_over() {
     let mut mixed = plain.clone();
     mixed.extend_from_slice(&noise(300));
     for (plain, block_size) in [(&plain, 65536), (&mixed, 512)] {
-        let archive = compress(
-            plain,
-            &CompressOptions {
-                block_size,
-                ..options()
-            },
-        )
-        .unwrap();
+        let archive = compress(plain, &options().with_block_size(block_size)).unwrap();
 
         for cut in 0..archive.len() {
             assert!(both(&archive[..cut]).is_err());

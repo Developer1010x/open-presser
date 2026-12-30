@@ -45,10 +45,10 @@ const EOB: u16 = 515;
 pub struct HuffmanTable {
     /// Encoding table: `encode[symbol] = (code, code_length_in_bits)`. A symbol
     /// not in the table has length 0.
-    pub encode: Vec<(u32, u8)>,
+    pub(crate) encode: Vec<(u32, u8)>,
     /// Every symbol in the table as a `(symbol, code_length)` pair, sorted by
     /// `(length, symbol)` so the canonical codes can be reconstructed.
-    pub lengths: Vec<(u16, u8)>,
+    pub(crate) lengths: Vec<(u16, u8)>,
     /// The table for reading codes, in two levels.
     ///
     /// The first `2^ROOT_BITS` entries are indexed by the next `ROOT_BITS`
@@ -64,7 +64,7 @@ pub struct HuffmanTable {
 impl HuffmanTable {
     /// Build a Huffman table from a frequency table.
     /// `freqs[symbol]` = count; symbols with freq=0 are excluded.
-    pub fn build(freqs: &[u64]) -> Self {
+    pub(crate) fn build(freqs: &[u64]) -> Self {
         let mut lengths_map = Vec::new();
         let mut table = Self::empty(freqs.len());
         if choose_lengths(freqs, &mut LengthScratch::new(), &mut lengths_map) {
@@ -207,7 +207,7 @@ impl HuffmanTable {
 
     /// Decode one symbol from `bits` (MSB-aligned, MAX_CODE_LEN bits available).
     /// Returns `(symbol, code_len)`.
-    pub fn decode_symbol(&self, bits: u32) -> Result<(u16, u8), EngineError> {
+    pub(crate) fn decode_symbol(&self, bits: u32) -> Result<(u16, u8), EngineError> {
         // A table built by `build` for no symbols has no entries at all.
         let first = (bits >> (32 - ROOT_BITS)) as usize;
         let Some(&(value, len)) = self.decode_table.get(first) else {

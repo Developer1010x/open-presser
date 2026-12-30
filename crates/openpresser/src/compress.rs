@@ -1,7 +1,7 @@
 //! Top-level [`compress`] entry point.
 //!
 //! Validates [`CompressOptions`], splits the input into blocks, delegates to
-//! [`block::compress_block`](crate::block::compress_block) and writes the
+//! `block::compress_blocks` and writes the
 //! archive header and payloads.
 
 use crate::{
@@ -11,7 +11,19 @@ use crate::{
 };
 
 /// Options controlling compression behaviour.
+///
+/// Start from [`CompressOptions::default`] and change what is needed. More
+/// options may be added, so a struct literal does not work outside this
+/// crate.
+///
+/// ```
+/// use openpresser::CompressOptions;
+///
+/// let options = CompressOptions::default().with_block_size(256 * 1024);
+/// assert_eq!(options.block_size, 256 * 1024);
+/// ```
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub struct CompressOptions {
     /// Block size in bytes (default 65536).
     pub block_size: usize,
@@ -31,6 +43,29 @@ impl Default for CompressOptions {
             max_depth: 32,
             parallel: true,
         }
+    }
+}
+
+impl CompressOptions {
+    /// These options with another [`block_size`](Self::block_size).
+    #[must_use]
+    pub const fn with_block_size(mut self, block_size: usize) -> Self {
+        self.block_size = block_size;
+        self
+    }
+
+    /// These options with another [`max_depth`](Self::max_depth).
+    #[must_use]
+    pub const fn with_max_depth(mut self, max_depth: usize) -> Self {
+        self.max_depth = max_depth;
+        self
+    }
+
+    /// These options with [`parallel`](Self::parallel) on or off.
+    #[must_use]
+    pub const fn with_parallel(mut self, parallel: bool) -> Self {
+        self.parallel = parallel;
+        self
     }
 }
 

@@ -2,12 +2,14 @@
 //! coding a block of format version 1.
 //!
 //! Per-block wire format of version 1 (version 2 is described in
-//! `docs/DESIGN.md` and written by [`Encoder`]):
+//! `docs/FORMAT.md` and written by `Encoder`):
+//! ```text
 //!   [u32 LE pivot]
 //!   [u32 LE left_token_count]
 //!   [u16 LE Huffman table entry count]
 //!   [(symbol u16 LE, len u8) × count]   — Huffman table
 //!   [bitstream]                          — combined (left ++ right) Huffman-coded tokens
+//! ```
 
 use crate::{
     codec::{Decoder, Encoder},
