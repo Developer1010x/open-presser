@@ -8,6 +8,7 @@
 *.ppmo
 # ... but not the archives kept as test references.
 !testdata/golden/*.ppmo
+!testdata/vectors/*.ppmo
 
 # Editor / OS noise
 .idea/

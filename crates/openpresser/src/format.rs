@@ -15,7 +15,7 @@
 use crate::EngineError;
 
 /// Magic bytes at offset 0 of every PPMO archive.
-pub const MAGIC: &[u8; 4] = b"PPMO";
+pub(crate) const MAGIC: &[u8; 4] = b"PPMO";
 /// Format version 1: every block is packed, in the form with a pivot and
 /// plain 16-bit distances. Still read; written only by
 /// [`compress_v1`](crate::compress_v1).
@@ -28,7 +28,7 @@ pub const VERSION_2: u8 = 0x02;
 /// [`ArchiveWriter`](crate::ArchiveWriter).
 pub const VERSION: u8 = VERSION_2;
 /// Flag bit set in the header when the blocks were compressed in parallel.
-pub const FLAG_PARALLEL: u8 = 0x01;
+pub(crate) const FLAG_PARALLEL: u8 = 0x01;
 /// Length of the fixed-size part of the header, before the block directory.
 pub const HEADER_BASE_LEN: usize = 26;
 /// Size on disk of one block-directory entry (`compressed_len`,
@@ -98,7 +98,7 @@ pub struct PpmoHeader {
     /// The format version: [`VERSION_1`] or [`VERSION_2`].
     pub version: u8,
     /// Bit flags describing how the archive was produced. See
-    /// [`FLAG_PARALLEL`].
+    /// bit 0 says the blocks were compressed in parallel.
     pub flags: u8,
     /// Number of blocks in the archive.
     pub block_count: u32,
@@ -160,7 +160,9 @@ pub fn write_header(hdr: &PpmoHeader, directory: &[BlockEntry]) -> Vec<u8> {
 ///
 /// Nothing is allocated on the word of the input alone: the directory is
 /// read only after `data` is known to be long enough to hold it.
-pub fn read_header(data: &[u8]) -> Result<(PpmoHeader, Vec<BlockEntry>, usize), EngineError> {
+pub(crate) fn read_header(
+    data: &[u8],
+) -> Result<(PpmoHeader, Vec<BlockEntry>, usize), EngineError> {
     let Some(base) = data.first_chunk::<HEADER_BASE_LEN>() else {
         return Err(EngineError::Truncated);
     };

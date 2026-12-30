@@ -5,17 +5,16 @@
 //! prior positions that hashed to it, so finding a candidate copy is a few
 //! pointer walks bounded by `max_depth`.
 //!
-//! Matches run from [`MIN_MATCH`] to [`MAX_MATCH`] bytes and reach at most
-//! [`MAX_DIST`] bytes back.
+//! Matches run from 4 to 258 bytes and reach at most 32,768 bytes back.
 
 use crate::EngineError;
 
 /// Shortest match emitted as a copy — anything shorter is cheaper as literals.
-pub const MIN_MATCH: usize = 4;
+pub(crate) const MIN_MATCH: usize = 4;
 /// Longest match the Huffman symbol space can name.
-pub const MAX_MATCH: usize = 258;
+pub(crate) const MAX_MATCH: usize = 258;
 /// Furthest back a copy may reach from its position.
-pub const MAX_DIST: usize = 32768;
+pub(crate) const MAX_DIST: usize = 32768;
 const HASH_SIZE: usize = 65536;
 
 /// A single LZ token: either a literal byte, or a back-reference
@@ -34,7 +33,7 @@ pub enum Token {
 /// A chain can be emptied with [`reset`](Self::reset) and used for the next
 /// piece of data. That costs as much as was put into it, not the whole
 /// table, and takes no memory after the first use of that size.
-pub struct HashChain {
+pub(crate) struct HashChain {
     head: Vec<u32>, // head[hash] = most recent position
     next: Vec<u32>, // next[pos]  = previous position with same hash (0 = none)
     /// The buckets of `head` written since the chain was last empty: what
@@ -46,7 +45,7 @@ pub struct HashChain {
 impl HashChain {
     /// Create an empty chain that will index up to `data_len` positions and
     /// visit at most `max_depth` prior positions per lookup.
-    pub fn new(data_len: usize, max_depth: usize) -> Self {
+    pub(crate) fn new(data_len: usize, max_depth: usize) -> Self {
         HashChain {
             head: vec![u32::MAX; HASH_SIZE],
             next: vec![u32::MAX; data_len.max(1)],
@@ -65,7 +64,7 @@ impl HashChain {
 
     /// Empty the chain, for a new piece of data of up to `data_len`
     /// positions and lookups of at most `max_depth` steps.
-    pub fn reset(&mut self, data_len: usize, max_depth: usize) {
+    pub(crate) fn reset(&mut self, data_len: usize, max_depth: usize) {
         for &bucket in &self.touched {
             self.head[bucket as usize] = u32::MAX;
         }
@@ -88,7 +87,7 @@ impl HashChain {
 
     /// Insert position `pos` into the chain. `pos` must be less than the
     /// `data_len` passed to [`new`](Self::new).
-    pub fn insert(&mut self, data: &[u8], pos: usize) {
+    pub(crate) fn insert(&mut self, data: &[u8], pos: usize) {
         let h = Self::hash4(data, pos);
         let prev = self.head[h];
         if prev == u32::MAX {
@@ -102,7 +101,7 @@ impl HashChain {
     /// Find the longest match starting at `pos` going **forward**. Returns
     /// `(distance, length)` for a match of at least [`MIN_MATCH`] bytes, or
     /// `None` if nothing qualifies.
-    pub fn find_longest_match_forward(&self, data: &[u8], pos: usize) -> Option<(u16, u16)> {
+    pub(crate) fn find_longest_match_forward(&self, data: &[u8], pos: usize) -> Option<(u16, u16)> {
         if pos + MIN_MATCH > data.len() {
             return None;
         }
@@ -153,7 +152,8 @@ impl HashChain {
 
 /// Tokenise `data` using the hash chain.  Returns a Vec of `Token`.
 /// Greedy LZ77 (no lazy matching — avoids chain corruption from early insertions).
-pub fn tokenise(data: &[u8], max_depth: usize) -> Vec<Token> {
+#[cfg(test)]
+pub(crate) fn tokenise(data: &[u8], max_depth: usize) -> Vec<Token> {
     let mut chain = HashChain::new(data.len(), max_depth);
     let mut tokens = Vec::with_capacity(data.len() / 2 + 16);
     tokenise_into(&mut chain, data, max_depth, &mut tokens);
@@ -260,7 +260,8 @@ pub(crate) fn tokenise_into(
 /// to its last gets the room it asks for, and then fills it to the last
 /// byte. If that much memory cannot be had, the answer is
 /// [`EngineError::LimitExceeded`], not a stopped program.
-pub fn detokenise(tokens: &[Token], expected_len: usize) -> Result<Vec<u8>, EngineError> {
+#[cfg(test)]
+pub(crate) fn detokenise(tokens: &[Token], expected_len: usize) -> Result<Vec<u8>, EngineError> {
     check_tokens(tokens, expected_len)?;
     let mut out = Vec::new();
     out.try_reserve_exact(expected_len)

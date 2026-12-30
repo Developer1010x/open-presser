@@ -100,6 +100,8 @@ impl Encoder {
     ///
     /// Panics if `src` is longer than `u32::MAX` bytes: the packed form
     /// holds the pivot in 32 bits.
+    // Hidden: only the tests and fuzz targets call it directly.
+    #[doc(hidden)]
     pub fn pack_block_v1(&mut self, src: &[u8], out: &mut Vec<u8>) {
         assert!(
             src.len() as u64 <= u64::from(u32::MAX),
@@ -135,6 +137,8 @@ impl Encoder {
     /// # Panics
     ///
     /// If `src` is longer than `u32::MAX` bytes.
+    // Hidden: only the tests and fuzz targets call it directly.
+    #[doc(hidden)]
     pub fn pack_block(&mut self, src: &[u8], out: &mut Vec<u8>) {
         out.clear();
         self.pack_after(src, out);
@@ -158,9 +162,16 @@ impl Encoder {
     }
 
     /// Compresses `src` into `out`, which is emptied first, and says in
-    /// which form: packed (as [`pack_block`](Self::pack_block) leaves it)
-    /// when that is shorter than `src`, and `src` as it is when not. So
-    /// `out` is never longer than `src`.
+    /// which form: [`BlockKind::Packed`] when that is shorter than `src`,
+    /// and `src` as it is when not. So `out` is never longer than `src`.
+    ///
+    /// After the first call with a block of some size, a call with a block
+    /// that is not larger takes no memory, as long as `out` has kept its
+    /// room.
+    ///
+    /// # Panics
+    ///
+    /// If `src` is longer than `u32::MAX` bytes.
     pub fn compress_block(&mut self, src: &[u8], out: &mut Vec<u8>) -> BlockKind {
         self.pack_block(src, out);
         if out.len() < src.len() {
@@ -266,6 +277,8 @@ impl Decoder {
     /// Decodes a block packed in the form of format version 1 (what
     /// [`Encoder::pack_block_v1`] leaves) into `out`, which is emptied
     /// first. The same checks as [`decompress_block`](Self::decompress_block).
+    // Hidden: only the tests and fuzz targets call it directly.
+    #[doc(hidden)]
     pub fn decompress_block_v1(
         &mut self,
         src: &[u8],

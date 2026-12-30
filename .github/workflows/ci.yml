@@ -83,6 +83,27 @@ jobs:
       - run: cargo check --locked -p openpresser --all-features
       - run: cargo check --locked -p openpresser --no-default-features
 
+  # docs/FORMAT.md is kept true: a decoder written from that page alone
+  # reads the vectors and the golden archives.
+  format-spec:
+    name: Format specification
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - run: python3 scripts/ppmo-reference-decoder.py
+
+  # Known advisories, licences and sources of the dependencies (deny.toml).
+  deny:
+    name: Dependencies
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install cargo-deny
+        run: cargo install cargo-deny --version 0.22.3 --locked
+      - run: cargo deny check
+
   # A library must not print. The command line tool prints from what the
   # library returns.
   no-printing:

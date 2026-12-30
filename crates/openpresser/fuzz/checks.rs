@@ -166,11 +166,10 @@ pub fn roundtrip(data: &[u8]) {
     // them full. With a shorter limit it would never make a full block.
     let plain = &plain[..plain.len().min(block_size * 8)];
 
-    let options = CompressOptions {
-        block_size,
-        max_depth,
-        parallel: false,
-    };
+    let options = CompressOptions::default()
+        .with_block_size(block_size)
+        .with_max_depth(max_depth)
+        .with_parallel(false);
     let archive = compress(plain, &options).expect("these options are valid");
 
     let info = inspect(&archive).expect("our own archive has a readable header");
@@ -248,10 +247,7 @@ pub fn roundtrip(data: &[u8]) {
         // against a fresh one at that depth.
         let (mut coded, mut fresh) = (Vec::new(), Vec::new());
         encoder.pack_block_v1(block, &mut coded);
-        let depth_32 = CompressOptions {
-            max_depth: 32,
-            ..options.clone()
-        };
+        let depth_32 = options.clone().with_max_depth(32);
         assert!(
             coded == pack_once(block, &depth_32),
             "the kept encoder gives other bytes (version 1)"
@@ -286,11 +282,10 @@ fn archives() -> &'static [Vec<u8>] {
             (&text[..7], 3),
             (&b""[..], 65536),
         ] {
-            let options = CompressOptions {
-                block_size,
-                max_depth: 32,
-                parallel: false,
-            };
+            let options = CompressOptions::default()
+                .with_block_size(block_size)
+                .with_max_depth(32)
+                .with_parallel(false);
             made.push(compress(plain, &options).expect("valid options"));
         }
         // The same seven in format version 1, after the others: archive
@@ -306,11 +301,10 @@ fn archives() -> &'static [Vec<u8>] {
             (&text[..7], 3),
             (&b""[..], 65536),
         ] {
-            let options = CompressOptions {
-                block_size,
-                max_depth: 32,
-                parallel: false,
-            };
+            let options = CompressOptions::default()
+                .with_block_size(block_size)
+                .with_max_depth(32)
+                .with_parallel(false);
             made.push(compress_v1(plain, &options).expect("valid options"));
         }
         made
