@@ -34,7 +34,7 @@ Paths are relative to `crates/`.
 | ID | Requirement | How it is checked |
 |----|-------------|-------------------|
 | N1 | Lossless round trip | Round-trip tests in `openpresser/tests/roundtrip.rs` and in `lz.rs`, `middle_out.rs` and `huffman.rs` (`cargo test`) |
-| N2 | Accidental corruption and truncation are detected | `verify_detects_corruption` and `verify_detects_truncation` in `info.rs`; every cut and every changed byte of a small archive, of version 1 in `tests/hostile.rs` and of version 2 in `tests/v2.rs`, gives an error or the right bytes |
+| N2 | Accidental corruption and truncation are detected | `verify_detects_corruption` and `verify_detects_truncation` in `info.rs`; every changed byte of a small archive gives an error or the right bytes, for version 1 in `tests/hostile.rs` and for version 2 in `tests/v2.rs`; every cut of a version 2 archive gives an error (`tests/v2.rs`), and every cut of a version 1 archive is tried and must not make the decoder fall over (`tests/hostile.rs`) |
 | N3 | Blocks can be compressed in parallel with the same restored output | `parallel_equals_sequential` in `tests/roundtrip.rs` |
 | N4 | Compression speed and ratio can be measured, and are compared with gzip and zstd | `openpresser measure --compare`; `docs/BENCH.md` holds the files, the tables and the targets, which are proposed and not yet agreed |
 | N5 | Safe handling of untrusted archives | Hand-made hostile inputs in `tests/hostile.rs` (version 1) and `tests/v2.rs` (version 2), `DecodeLimits` in `tests/limits.rs`, memory measured in `tests/alloc.rs`, property tests in `tests/properties.rs`, and five fuzz targets run for an hour each with no finding (`docs/FUZZING.md`). 64-bit Linux only |

@@ -188,6 +188,7 @@ in 5 milliseconds, so it was the sleep and not the decoder. That run did about
   are none. An hour for each target is the bar this project set, not an end.
 - Anything about 32-bit machines, or any platform but 64-bit Linux: the runs
   were made there only.
-- Anything about speed. `roundtrip` is slow (about 9 executions a second)
-  because every block costs a 32,768-entry table on each side; it will have
-  tried far fewer inputs than the others.
+- Anything about speed. `roundtrip` was slow in the runs of the version 1
+  code (about 9 executions a second), because every block cost a
+  32,768-entry table on each side; it tried far fewer inputs than the
+  others.

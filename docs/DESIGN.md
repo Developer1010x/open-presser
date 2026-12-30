@@ -54,7 +54,7 @@ What is held for a block of the default 64 KiB:
 | `Encoder` | the tokens of a block, at most one for each byte | 384 K |
 | `Encoder` | counts, code lengths and the two code tables | 10 K |
 | `Decoder` | the two decode tables: 1,024 entries each and room for their second-level tables | 50 K |
-| the caller, or a stream type | the block, and its coded form with room for the worst case before it is known to be shorter | 64 K + 393 K |
+| the caller, or a stream type | the block, and its coded form with room for the worst case before it is known to be shorter | 64 K + 384 K |
 | a stream type | the directory, 12 bytes for a block | 192 K for 1 GiB |
 
 A `Decoder` that reads a block of format version 1 also holds that block's
@@ -170,11 +170,11 @@ the bytes from it on; no copy crosses the pivot.
 | Decision | Benefit | Cost |
 |----------|---------|------|
 | Independent blocks | Parallel compression; one block decoded at a time | No matches across blocks; a table is stored in every block |
-| One stream of tokens for a block, no pivot (version 2) | A copy can reach anything before it in the block; no search for a pivot. Measured: 2 to 3 percent smaller than with the split (`docs/BENCH.md`) | The "middle-out" split of version 1 is gone from what is written |
+| One stream of tokens for a block, no pivot (version 2) | A copy can reach anything before it in the block; no search for a pivot. Counted before it was built: 2 to 3 percent smaller than with the split on text and source code, under half a percent on data that hardly compresses (`docs/BENCH.md`) | The "middle-out" split of version 1 is gone from what is written |
 | Lazy matching with bounded depth | About 2 percent smaller than taking the first match | A second search at most positions where a match is found |
 | Lengths and distances as slots with extra bits, two Huffman tables (version 2) | 9 to 13 percent smaller on text than plain 16-bit distances | Two tables to store and to build in every block |
 | Tables stored as a map of symbols in use and four bits each | At most 198 bytes; 3 bytes a symbol in version 1 | 40 bytes even for a block with two symbols |
 | A block that does not compress is kept as it is (version 2) | Such data grows by one byte a block; it is copied, not decoded | One byte in front of every block |
-| Decode in one pass, each token checked before it is carried out (version 2) | About twice as fast as collecting, checking and then writing the tokens | After an error the output held part of a block, and is emptied |
+| Decode in one pass, each token checked before it is carried out (version 2) | No list of tokens to keep, check and then write. Together with the table and the checksum, decoding is 2.0 to 2.7 times as fast as version 1 (`docs/BENCH.md`); the share of each was not measured apart | After an error the output held part of a block, and is emptied |
 | A decode table in two levels, 1,024 entries and small second tables | Little to fill for each block | A second look-up for codes longer than ten bits |
 | CRC32 per block over uncompressed data | Detects accidental decoding errors | Checked only after decoding; no protection against tampering; the directory has no checksum of its own, but its lengths must add up to the header's size and fill the input exactly |

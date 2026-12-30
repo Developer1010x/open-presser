@@ -117,7 +117,7 @@ For the five files that are like real ones, PPMO on one thread against gzip:
   of them, and larger than zstd's.
 - **Compressing**, on one thread: 38 to 58 percent of gzip's speed, and 14
   to 25 times slower than zstd.
-- **Decompressing**: three to four times slower than gzip.
+- **Decompressing**: 2.9 to 4.0 times slower than gzip.
 - **Data that does not compress** grows by 1.3 percent (`source.tar.gz`,
   `synthetic/random-64k`), where gzip and zstd add almost nothing.
 - With the machine's threads PPMO compresses faster than gzip on the larger
@@ -147,8 +147,8 @@ machine as the table they are compared with:
 Not a target: to match zstd. It uses a different kind of coding and a far
 longer memory, and nothing planned for B13 brings PPMO level with it.
 
-The table for version 2, made the same way on the same machine, is
-[at the end](#after-b13-format-version-2).
+The table for version 2, made on the same machine, with `--iters 5` and
+under more load, is [at the end](#after-b13-format-version-2).
 
 ## What each idea is worth: a count before building
 
@@ -238,7 +238,9 @@ rough; the sizes are exact.
 ### Against version 1 and against gzip
 
 One thread, the five files that are like real ones. "v1" is the first table
-of this document.
+of this document, which was made under less load (about 2 against about 4):
+that makes version 2 look slower here than it is, not faster. gzip's own
+speed differs between the two tables by up to a tenth for the same reason.
 
 | Corpus | Size, v1 → v2 | v2 against gzip | Compress, v1 → v2 MB/s | against gzip | Decompress, v1 → v2 MB/s | against gzip |
 |---|---:|---:|---:|---:|---:|---:|
@@ -267,14 +269,17 @@ of this document.
 | 2 | Data that does not compress grows by less than 0.1 percent | Met: 0.06 percent at the most |
 | 3 | Compressing is not slower than version 1 | Met on every file |
 | 4 | Decompressing is at least 1.5 times as fast as version 1 | Met on every file |
-| 5 | Every version 1 archive still decodes, byte for byte | Met: the 41 kept archives in `testdata/golden/` |
+| 5 | Every version 1 archive still decodes, byte for byte | Met: the 40 kept archives of version 1 in `testdata/golden/` |
 
 ### Why target 1 is missed, and what would meet it
 
 Every block starts with nothing to copy from, and a block is 64 KiB by
 default. gzip goes on copying from the 32 KiB before, across the whole file.
-With larger blocks the gap closes (the whole archive, as the command line
-tool writes it, against `gzip -6` of the same file):
+With larger blocks the gap closes. This table is the whole archive, as the
+command line tool writes it, against the output of the `gzip` program
+(`gzip -6`, GNU gzip), which differs by a few hundred bytes from the `flate2`
+crate's in the tables above; so the 64 KiB column is a few tenths of a
+percent off the figures above:
 
 | File | 64 KiB blocks | 256 KiB | 1 MiB |
 |---|---:|---:|---:|

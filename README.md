@@ -35,9 +35,10 @@ with [`rayon`](https://crates.io/crates/rayon):
 
 This is format version 2. Version 1 split every block at a "pivot" and coded
 the two parts apart (the "middle-out" of the name), and wrote distances as
-plain 16 bits. Measured, the split made archives 2 to 3 percent larger and
-cost a search for the pivot in every block
-([docs/BENCH.md](docs/BENCH.md)), so version 2 has no pivot. Archives of
+plain 16 bits. A count made before version 2 was built put the cost of the
+split at 2 to 3 percent of the size on text and source code, and under half
+a percent on data that hardly compresses; and it cost a search for the pivot
+in every block ([docs/BENCH.md](docs/BENCH.md)). So version 2 has no pivot. Archives of
 version 1 are still read by everything here, and `compress_v1` still writes
 them.
 
