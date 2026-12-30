@@ -276,17 +276,6 @@ pub fn detokenise(tokens: &[Token], expected_len: usize) -> Result<Vec<u8>, Engi
 ///
 /// After `Ok`, [`write_tokens`] with the same tokens cannot fail.
 pub(crate) fn check_tokens(tokens: &[Token], expected_len: usize) -> Result<(), EngineError> {
-    check_tokens_from(tokens, expected_len, MIN_MATCH)
-}
-
-/// [`check_tokens`] with the shortest copy allowed given by the caller:
-/// version 1 has no copy under [`MIN_MATCH`] bytes, version 2 can name one
-/// of three.
-pub(crate) fn check_tokens_from(
-    tokens: &[Token],
-    expected_len: usize,
-    shortest: usize,
-) -> Result<(), EngineError> {
     // `made` is how many bytes there would be before each token, which is
     // all a copy needs to be judged by.
     let mut made: usize = 0;
@@ -296,7 +285,7 @@ pub(crate) fn check_tokens_from(
             Token::Match { distance, length } => {
                 let dist = *distance as usize;
                 let len = *length as usize;
-                if dist == 0 || dist > made || !(shortest..=MAX_MATCH).contains(&len) {
+                if dist == 0 || dist > made || !(MIN_MATCH..=MAX_MATCH).contains(&len) {
                     return Err(EngineError::InvalidMatch);
                 }
                 len

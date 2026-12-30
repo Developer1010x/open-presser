@@ -22,6 +22,13 @@ pub(crate) use bitio::BitReader;
 pub use bitio::BitWriter;
 
 pub(crate) const MAX_CODE_LEN: usize = 15;
+/// How many bits index the first level of a decode table. Codes this short
+/// are found in one step; a block's common symbols have short codes.
+const ROOT_BITS: usize = 10;
+/// Marks a first-level entry that points to a second-level table.
+const LINK: u8 = 0x80;
+/// "No code has this pattern."
+const NO_CODE: (u16, u8) = (u16::MAX, 0);
 /// End-of-block symbol. Must be > 256 + MAX_MATCH (= 256 + 258 = 514).
 const EOB: u16 = 515;
 
@@ -38,8 +45,15 @@ pub struct HuffmanTable {
     /// Every symbol in the table as a `(symbol, code_length)` pair, sorted by
     /// `(length, symbol)` so the canonical codes can be reconstructed.
     pub lengths: Vec<(u16, u8)>,
-    /// Flat decode table of `(symbol, code_length)`, indexed by the next
-    /// `MAX_CODE_LEN` bits of the input (MSB-aligned).
+    /// The table for reading codes, in two levels.
+    ///
+    /// The first `2^ROOT_BITS` entries are indexed by the next `ROOT_BITS`
+    /// bits of the input. For a code of up to `ROOT_BITS` bits the entry is
+    /// `(symbol, code length)`. Longer codes that start with those bits
+    /// share a second table further on in the list: the entry is then
+    /// `(where it starts, LINK | how many more bits index it)`, and its
+    /// entries are `(symbol, code length)` again. `(u16::MAX, 0)` is a
+    /// pattern no code has.
     decode_table: Vec<(u16, u8)>,
 }
 
@@ -71,8 +85,8 @@ impl HuffmanTable {
     }
 
     /// Make this table over again from `lengths_map`, in the memory it
-    /// already has. `decode` says whether the 32,768-entry table for reading
-    /// codes is filled too; a table used only to write codes does without.
+    /// already has. `decode` says whether the table for reading codes is
+    /// built too; a table used only to write codes does without.
     ///
     /// # Panics
     ///
@@ -113,17 +127,60 @@ impl HuffmanTable {
         if !decode {
             return;
         }
-        // Build decode table (up to 2^MAX_CODE_LEN entries)
+        // Room for the largest table this alphabet can need, taken once:
+        // the first level, and a second-level table of the largest size for
+        // every first-level entry that could have one (no more of those
+        // than there are symbols).
+        let root = 1usize << ROOT_BITS;
+        let largest_second = 1usize << (MAX_CODE_LEN - ROOT_BITS);
         self.decode_table
-            .resize(1usize << MAX_CODE_LEN, (u16::MAX, 0u8));
-        for &(sym, len) in &self.lengths {
-            let (c, _) = self.encode[sym as usize];
-            // Fill all entries that share this prefix
-            let pad = MAX_CODE_LEN - len as usize;
-            let base = (c as usize) << pad;
-            for i in 0..(1usize << pad) {
-                self.decode_table[base | i] = (sym, len);
+            .reserve(root + n.min(root) * largest_second);
+        self.decode_table.resize(root, NO_CODE);
+
+        // `lengths` is in order of code length, and codes are handed out in
+        // that order, counting up. So the codes that share their first
+        // `ROOT_BITS` bits stand next to each other.
+        let mut at = 0;
+        while at < self.lengths.len() {
+            let (sym, len) = self.lengths[at];
+            let (code, _) = self.encode[sym as usize];
+            let len = len as usize;
+            if len <= ROOT_BITS {
+                // Every first-level entry that starts with this code.
+                let pad = ROOT_BITS - len;
+                let base = (code as usize) << pad;
+                self.decode_table[base..base + (1 << pad)].fill((sym, len as u8));
+                at += 1;
+                continue;
             }
+
+            // A run of longer codes with the same first bits: one
+            // second-level table, indexed by as many bits as the longest of
+            // them has left.
+            let first_bits = (code as usize) >> (len - ROOT_BITS);
+            let mut end = at;
+            let mut more_bits = 0;
+            while let Some(&(sym, len)) = self.lengths.get(end) {
+                let (code, _) = self.encode[sym as usize];
+                let len = len as usize;
+                if (code as usize) >> (len - ROOT_BITS) != first_bits {
+                    break;
+                }
+                more_bits = more_bits.max(len - ROOT_BITS);
+                end += 1;
+            }
+            let start = self.decode_table.len();
+            self.decode_table
+                .resize(start + (1usize << more_bits), NO_CODE);
+            self.decode_table[first_bits] = (start as u16, LINK | more_bits as u8);
+            for &(sym, len) in &self.lengths[at..end] {
+                let (code, _) = self.encode[sym as usize];
+                let rest = len as usize - ROOT_BITS;
+                let pad = more_bits - rest;
+                let base = start + (((code as usize) & ((1 << rest) - 1)) << pad);
+                self.decode_table[base..base + (1 << pad)].fill((sym, len));
+            }
+            at = end;
         }
     }
 
@@ -147,12 +204,22 @@ impl HuffmanTable {
     /// Decode one symbol from `bits` (MSB-aligned, MAX_CODE_LEN bits available).
     /// Returns `(symbol, code_len)`.
     pub fn decode_symbol(&self, bits: u32) -> Result<(u16, u8), EngineError> {
-        let idx = (bits >> (32 - MAX_CODE_LEN)) as usize;
         // A table built by `build` for no symbols has no entries at all.
-        match self.decode_table.get(idx) {
-            Some(&(sym, len)) if sym != u16::MAX => Ok((sym, len)),
-            _ => Err(EngineError::InvalidCode),
+        let first = (bits >> (32 - ROOT_BITS)) as usize;
+        let Some(&(value, len)) = self.decode_table.get(first) else {
+            return Err(EngineError::InvalidCode);
+        };
+        let (symbol, len) = if len & LINK == 0 {
+            (value, len)
+        } else {
+            let more_bits = (len & !LINK) as usize;
+            let rest = (bits >> (32 - ROOT_BITS - more_bits)) as usize & ((1 << more_bits) - 1);
+            self.decode_table[value as usize + rest]
+        };
+        if len == 0 {
+            return Err(EngineError::InvalidCode);
         }
+        Ok((symbol, len))
     }
 }
 
@@ -789,5 +856,53 @@ mod tests {
         let table = HuffmanTable::build(&freqs);
         // Symbol 42 and EOB should have length 1
         assert!(table.lengths.iter().any(|&(s, l)| s == 42 && l == 1));
+    }
+
+    /// The two-level table against the plainest way to read a code: try
+    /// every code of the table against the bits. For tables of many shapes
+    /// (full, with room left, one code, long codes only) and for every
+    /// pattern of 15 bits.
+    #[test]
+    fn the_two_level_table_reads_what_the_codes_say() {
+        let mut state = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for case in 0..40 {
+            // Code lengths picked at random while there is room for them.
+            let symbols = 1 + (next() % 516) as usize;
+            let shortest = 1 + (next() % 12) as u32;
+            let mut lengths_map = vec![0u8; symbols];
+            let mut room: u32 = 1 << MAX_CODE_LEN;
+            for length in lengths_map.iter_mut() {
+                let wanted = shortest + (next() % (16 - shortest) as u64) as u32;
+                let cost = 1u32 << (MAX_CODE_LEN as u32 - wanted);
+                // Some cases stop early and leave patterns without a code.
+                if cost <= room && next() % 16 != 0 {
+                    *length = wanted as u8;
+                    room -= cost;
+                }
+            }
+            if lengths_map.iter().all(|&length| length == 0) {
+                lengths_map[0] = 15;
+            }
+            let table = HuffmanTable::from_lengths(&lengths_map);
+
+            for pattern in 0..1u32 << MAX_CODE_LEN {
+                let bits = pattern << (32 - MAX_CODE_LEN);
+                let plain = table.lengths.iter().find_map(|&(symbol, length)| {
+                    let (code, _) = table.encode_symbol(symbol);
+                    (bits >> (32 - u32::from(length)) == code).then_some((symbol, length))
+                });
+                assert_eq!(
+                    table.decode_symbol(bits).ok(),
+                    plain,
+                    "case {case}, pattern {pattern:015b}"
+                );
+            }
+        }
     }
 }

@@ -27,6 +27,10 @@
 //! Literal/length symbols: `0..=255` a byte; `256` the end of the block;
 //! `257..=285` a length slot, followed by that slot's extra bits, then a
 //! distance symbol and its extra bits.
+//!
+//! A copy is 3 to 258 bytes long and starts 1 to 32,768 bytes back. (The
+//! encoder here makes none shorter than four bytes; a reader must take
+//! three.)
 
 use crate::huffman::{
     choose_lengths_with, BitReader, BitWriter, HuffmanTable, LengthScratch, MAX_CODE_LEN,
@@ -41,10 +45,6 @@ const DIST_SYMBOLS: usize = 30;
 /// Bytes of the two "has a code" bitmaps.
 const LIT_MAP: usize = 36;
 const DIST_MAP: usize = 4;
-
-/// The shortest copy a version 2 block can name. The encoder here makes
-/// none under four bytes; the form has room for three.
-pub(crate) const SHORTEST_COPY: usize = 3;
 
 /// First length of each length slot, and how many extra bits follow it.
 const LEN_BASE: [u16; 29] = [
@@ -286,62 +286,88 @@ impl Reader {
         Ok(table_end)
     }
 
-    /// Reads one packed block into `tokens`, which is emptied first.
+    /// The most bytes a packed block of `packed_len` bytes can stand for.
+    /// The shortest token that is a copy takes two bits (a code of one bit
+    /// for its length, one for its distance) and makes at most 258 bytes:
+    /// 1,032 bytes for each byte of input.
+    pub(crate) fn largest_plain_len(packed_len: usize) -> usize {
+        packed_len.saturating_mul(1032)
+    }
+
+    /// Decodes one packed block to the end of `out`, which the caller has
+    /// emptied. The block must make exactly `expected_len` bytes.
     ///
-    /// `max_tokens` is the most tokens the block can hold: every token
-    /// stands for at least one byte, so it is the length of the block. The
-    /// bits must end with the end symbol and at most seven bits of padding.
-    /// What the tokens make is not judged here: that is `check_tokens_from`.
+    /// One pass, and every token is checked before it is carried out: a
+    /// copy must start inside what the block has made so far, and nothing
+    /// may take the block past `expected_len`. The bits must end with the
+    /// end symbol and at most seven bits of padding. After an error, what
+    /// `out` holds is not the block; the caller empties it.
+    ///
+    /// Memory: `out` is given room once, for `expected_len` bytes or for
+    /// the most this many bytes of input can stand for, whichever is less.
+    /// So a block of ten bytes that claims to be 16 MiB costs ten kilobytes.
     pub(crate) fn decode_into(
         &mut self,
         src: &[u8],
-        max_tokens: usize,
-        tokens: &mut Vec<Token>,
+        expected_len: usize,
+        out: &mut Vec<u8>,
     ) -> Result<(), EngineError> {
-        tokens.clear();
         let table_end = self.read_tables(src)?;
-        let mut bits = BitReader::new(&src[table_end..]);
-
-        // One code from a table: found, and really there (the reader fills
-        // in zeros past the end of the input).
-        fn symbol(table: &HuffmanTable, bits: &mut BitReader<'_>) -> Result<u16, EngineError> {
-            let (symbol, len) = table.decode_symbol(bits.peek32())?;
-            if u64::from(len) > bits.bits_left() {
-                return Err(EngineError::Truncated);
-            }
-            bits.consume(len);
-            Ok(symbol)
-        }
+        let body = &src[table_end..];
+        out.try_reserve_exact(expected_len.min(Self::largest_plain_len(body.len())))
+            .map_err(|_| EngineError::LimitExceeded)?;
+        let mut bits = BitReader::new(body);
 
         loop {
-            let found = symbol(&self.lit, &mut bits)?;
-            if found == END {
-                break;
-            }
-            if tokens.len() >= max_tokens {
-                return Err(EngineError::LengthMismatch);
-            }
-            // Grown as tokens really arrive, and able to say no.
-            tokens
-                .try_reserve(1)
-                .map_err(|_| EngineError::LimitExceeded)?;
-            if found < END {
-                tokens.push(Token::Literal(found as u8));
+            // One token is at most 48 bits: two codes of 15, and 5 and 13
+            // extra bits. Filled once, the accumulator holds them all.
+            bits.fill();
+            let (symbol, len) = self.lit.decode_symbol(bits.peek32_filled())?;
+            bits.take(len)?;
+
+            if symbol < END {
+                if out.len() >= expected_len {
+                    return Err(EngineError::LengthMismatch);
+                }
+                out.push(symbol as u8);
                 continue;
             }
+            if symbol == END {
+                break;
+            }
             // The table has no symbol past 285, so this is a length slot.
-            let slot = (found - 257) as usize;
-            let length = LEN_BASE[slot] + bits.read_bits(LEN_EXTRA[slot])? as u16;
+            let slot = (symbol - 257) as usize;
+            let length = (LEN_BASE[slot] + bits.take(LEN_EXTRA[slot])? as u16) as usize;
 
-            let slot = symbol(&self.dist, &mut bits)? as usize;
-            let distance = DIST_BASE[slot] + bits.read_bits(DIST_EXTRA[slot])?;
-            tokens.push(Token::Match {
-                // At most 24,577 + 8,191 = 32,768.
-                distance: distance as u16,
-                length,
-            });
+            let (slot, len) = self.dist.decode_symbol(bits.peek32_filled())?;
+            bits.take(len)?;
+            let slot = slot as usize;
+            // At most 24,577 + 8,191 = 32,768.
+            let distance = (DIST_BASE[slot] + bits.take(DIST_EXTRA[slot])?) as usize;
+
+            let made = out.len();
+            if distance > made {
+                return Err(EngineError::InvalidMatch);
+            }
+            if length > expected_len - made {
+                return Err(EngineError::LengthMismatch);
+            }
+            // Byte `i` of the copy is the byte at `from + i`. When the copy
+            // is longer than its distance it runs into the bytes it is
+            // itself making; then as much is copied at a time as is there,
+            // which doubles each time round.
+            let from = made - distance;
+            let mut left = length;
+            while left > 0 {
+                let step = left.min(out.len() - from);
+                out.extend_from_within(from..from + step);
+                left -= step;
+            }
         }
 
+        if out.len() != expected_len {
+            return Err(EngineError::LengthMismatch);
+        }
         // Only the padding of the last byte may follow the end symbol.
         if bits.bits_left() >= 8 {
             return Err(EngineError::TrailingData);
@@ -391,15 +417,31 @@ mod tests {
         assert_eq!(reader.read_bits(8).unwrap(), 0xFF);
     }
 
+    /// Codes `tokens` and decodes them again; the bytes they stand for
+    /// must come back.
     fn there_and_back(tokens: &[Token]) {
+        // The lists in these tests are valid: every copy points inside
+        // what was made before it.
+        let mut plain = Vec::new();
+        crate::lz::write_tokens(tokens, &mut plain);
+
         let mut coded = vec![0xAA, 0xBB];
         Coder::new().encode_into(tokens, &mut coded);
         assert!(coded.len() - 2 <= Coder::largest_output(tokens.len()));
-        let mut back = vec![Token::Literal(9)];
+        let mut back = Vec::new();
         Reader::new()
-            .decode_into(&coded[2..], tokens.len().max(1), &mut back)
+            .decode_into(&coded[2..], plain.len(), &mut back)
             .unwrap();
-        assert_eq!(back, tokens);
+        assert!(back == plain);
+        // One byte more or fewer expected: refused.
+        for wrong in [plain.len() + 1, plain.len().wrapping_sub(1)] {
+            back.clear();
+            if wrong != usize::MAX {
+                assert!(Reader::new()
+                    .decode_into(&coded[2..], wrong, &mut back)
+                    .is_err());
+            }
+        }
     }
 
     #[test]
@@ -413,8 +455,11 @@ mod tests {
                 length: 3,
             },
         ]);
-        // Every length, and distances at both ends of every slot.
-        let mut tokens = vec![Token::Literal(7)];
+        // 40,000 bytes first, so that every distance has something to
+        // point at. Then every length, and both ends of every distance slot.
+        let mut tokens: Vec<Token> = (0..40_000u32)
+            .map(|i| Token::Literal((i * 7 + i / 251) as u8))
+            .collect();
         for length in 3..=258u16 {
             tokens.push(Token::Match {
                 distance: 1 + length % 9,
@@ -432,7 +477,6 @@ mod tests {
                 });
             }
         }
-        tokens.extend((0..=255u8).map(Token::Literal));
         there_and_back(&tokens);
     }
 }

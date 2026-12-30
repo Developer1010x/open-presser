@@ -36,16 +36,33 @@ pub const DIR_ENTRY_LEN: usize = 12;
 
 /// Compute CRC32 (ISO 3309 / IEEE 802.3) of `data`.
 pub fn crc32(data: &[u8]) -> u32 {
-    const TABLE: [u32; 256] = make_crc_table();
+    const TABLES: [[u32; 256]; 8] = make_crc_tables();
     let mut crc: u32 = 0xFFFF_FFFF;
-    for &b in data {
-        crc = TABLE[((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);
+    // Eight bytes at a step ("slicing by eight"): one look-up in each of
+    // eight tables, which do not wait for each other, where the plain way
+    // is eight look-ups that each wait for the one before.
+    let (eights, rest) = data.as_chunks::<8>();
+    for chunk in eights {
+        let low = crc ^ u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        crc = TABLES[7][(low & 0xFF) as usize]
+            ^ TABLES[6][((low >> 8) & 0xFF) as usize]
+            ^ TABLES[5][((low >> 16) & 0xFF) as usize]
+            ^ TABLES[4][(low >> 24) as usize]
+            ^ TABLES[3][chunk[4] as usize]
+            ^ TABLES[2][chunk[5] as usize]
+            ^ TABLES[1][chunk[6] as usize]
+            ^ TABLES[0][chunk[7] as usize];
+    }
+    for &b in rest {
+        crc = TABLES[0][((crc ^ b as u32) & 0xFF) as usize] ^ (crc >> 8);
     }
     crc ^ 0xFFFF_FFFF
 }
 
-const fn make_crc_table() -> [u32; 256] {
-    let mut table = [0u32; 256];
+/// `TABLES[0]` is the usual table for one byte. `TABLES[k][i]` is the
+/// checksum register after the byte `i` and then `k` bytes of zeros.
+const fn make_crc_tables() -> [[u32; 256]; 8] {
+    let mut tables = [[0u32; 256]; 8];
     let mut i = 0usize;
     while i < 256 {
         let mut c = i as u32;
@@ -58,10 +75,20 @@ const fn make_crc_table() -> [u32; 256] {
             }
             k += 1;
         }
-        table[i] = c;
+        tables[0][i] = c;
         i += 1;
     }
-    table
+    let mut k = 1usize;
+    while k < 8 {
+        let mut i = 0usize;
+        while i < 256 {
+            let before = tables[k - 1][i];
+            tables[k][i] = tables[0][(before & 0xFF) as usize] ^ (before >> 8);
+            i += 1;
+        }
+        k += 1;
+    }
+    tables
 }
 
 /// The fixed-size part of a PPMO archive header.
@@ -341,6 +368,34 @@ mod tests {
             assert_eq!(a.crc32, b.crc32);
         }
         assert_eq!(offset, HEADER_BASE_LEN + 3 * 12);
+    }
+
+    /// The fast checksum against the plainest one, a bit at a time, for
+    /// every length from 0 to 300 (so every count of bytes left over after
+    /// the steps of eight) and at every start within a step.
+    #[test]
+    fn crc32_is_the_bit_by_bit_checksum() {
+        fn plain(data: &[u8]) -> u32 {
+            let mut crc = 0xFFFF_FFFFu32;
+            for &byte in data {
+                crc ^= u32::from(byte);
+                for _ in 0..8 {
+                    crc = if crc & 1 != 0 {
+                        0xEDB8_8320 ^ (crc >> 1)
+                    } else {
+                        crc >> 1
+                    };
+                }
+            }
+            crc ^ 0xFFFF_FFFF
+        }
+        let data: Vec<u8> = (0..310u32).map(|i| (i * 31 + i / 7 + 5) as u8).collect();
+        for start in 0..9 {
+            for len in 0..=300 {
+                let piece = &data[start..start + len];
+                assert_eq!(crc32(piece), plain(piece), "start {start}, length {len}");
+            }
+        }
     }
 
     #[test]

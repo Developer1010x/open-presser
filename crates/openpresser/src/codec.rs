@@ -28,7 +28,7 @@
 
 use crate::format::{VERSION_1, VERSION_2};
 use crate::huffman::{decode_tokens_into, read_table_into, HuffmanTable, TokenCoder};
-use crate::lz::{check_tokens_from, tokenise_lazy_into, write_tokens, HashChain, Token};
+use crate::lz::{tokenise_lazy_into, HashChain, Token};
 use crate::middle_out::{decode_parts, encode_parts};
 use crate::v2;
 use crate::EngineError;
@@ -283,21 +283,20 @@ impl Decoder {
         self.decompress_block(kind, body, expected_len, out)
     }
 
-    /// A block in the packed form of version 2. Everything is checked
-    /// before the first byte is written to `out`.
+    /// A block in the packed form of version 2. After an error `out` is
+    /// empty.
     fn unpack_v2(
         &mut self,
         src: &[u8],
         expected_len: usize,
         out: &mut Vec<u8>,
     ) -> Result<(), EngineError> {
-        self.reader_v2
-            .decode_into(src, expected_len, &mut self.tokens)?;
-        check_tokens_from(&self.tokens, expected_len, v2::SHORTEST_COPY)?;
-        out.try_reserve_exact(expected_len)
-            .map_err(|_| EngineError::LimitExceeded)?;
-        write_tokens(&self.tokens, out);
-        Ok(())
+        let done = self.reader_v2.decode_into(src, expected_len, out);
+        if done.is_err() {
+            // Part of a block is not a block.
+            out.clear();
+        }
+        done
     }
 
     fn unpack(

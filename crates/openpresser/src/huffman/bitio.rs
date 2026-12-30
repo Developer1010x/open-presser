@@ -80,6 +80,44 @@ impl<'a> BitReader<'a> {
         }
     }
 
+    /// Brings the accumulator up to at least 57 bits, or to all the bits
+    /// that are left. After it, [`peek32_filled`](Self::peek32_filled) and
+    /// [`take`](Self::take) can be used for up to 57 bits together without
+    /// looking at the input again.
+    #[inline]
+    pub(crate) fn fill(&mut self) {
+        self.refill();
+    }
+
+    /// [`peek32`](Self::peek32) without filling first.
+    #[inline]
+    pub(crate) fn peek32_filled(&self) -> u32 {
+        if self.bits >= 32 {
+            (self.acc >> (self.bits - 32)) as u32
+        } else {
+            (self.acc << (32 - self.bits)) as u32
+        }
+    }
+
+    /// Takes `n` bits (at most 16) out of the accumulator, without filling
+    /// first. [`EngineError::Truncated`] if it does not hold that many:
+    /// after [`fill`](Self::fill) that means the input has ended.
+    #[inline]
+    pub(crate) fn take(&mut self, n: u8) -> Result<u32, EngineError> {
+        let n = u32::from(n);
+        if n > self.bits {
+            return Err(EngineError::Truncated);
+        }
+        self.bits -= n;
+        let value = (self.acc >> self.bits) as u32 & ((1u32 << n) - 1);
+        // `bits` is below 64 here unless nothing was taken.
+        if n > 0 {
+            self.acc &= (1u64 << self.bits) - 1;
+        }
+        Ok(value)
+    }
+
+    #[inline]
     fn refill(&mut self) {
         while self.bits <= 56 && self.pos < self.data.len() {
             self.acc = (self.acc << 8) | self.data[self.pos] as u64;
