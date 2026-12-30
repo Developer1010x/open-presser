@@ -12,18 +12,21 @@ use openpresser::block::decompress_block;
 use openpresser::format::{crc32, write_header, BlockEntry, PpmoHeader, HEADER_BASE_LEN};
 use openpresser::huffman::{encode_tokens, serialise_table};
 use openpresser::lz::Token;
-use openpresser::{compress, decompress, inspect, verify, CompressOptions};
+use openpresser::{compress_v1, decompress, inspect, verify, CompressOptions};
 
 fn refused<T>(result: Result<T, openpresser::EngineError>) {
     assert!(result.is_err(), "hostile input was accepted");
 }
 
+/// An archive of format version 1: the tests here are about the reader of
+/// that version, which every build keeps. `tests/v2.rs` has the same for
+/// version 2.
 fn archive_of(data: &[u8]) -> Vec<u8> {
     let opts = CompressOptions {
         parallel: false,
         ..Default::default()
     };
-    compress(data, &opts).unwrap()
+    compress_v1(data, &opts).unwrap()
 }
 
 /// Some text that compresses, as one block.
@@ -387,6 +390,7 @@ fn the_helpers_build_valid_blocks() {
     assert_eq!(decompress_block(&block, 8).unwrap(), plain);
 
     let header = PpmoHeader {
+        version: openpresser::format::VERSION_1,
         flags: 0,
         block_count: 1,
         original_size: 8,

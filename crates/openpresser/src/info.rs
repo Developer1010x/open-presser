@@ -73,7 +73,7 @@ impl ArchiveInfo {
             (ratio, saving)
         };
         ArchiveInfo {
-            version: crate::format::VERSION,
+            version: header.version,
             parallel: header.flags & crate::format::FLAG_PARALLEL != 0,
             block_count: header.block_count,
             original_size,

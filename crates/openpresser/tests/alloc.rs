@@ -38,6 +38,7 @@ static ALLOCATOR: Watching = Watching;
 /// A one-block archive around `block`, which claims `claimed` bytes.
 fn archive_around(block: &[u8], claimed: u32) -> Vec<u8> {
     let header = PpmoHeader {
+        version: openpresser::format::VERSION_1,
         flags: 0,
         block_count: 1,
         original_size: claimed as u64,

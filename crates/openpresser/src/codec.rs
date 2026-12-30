@@ -26,20 +26,43 @@
 //! is: the caller carries both beside it, as the block directory of an
 //! archive does.
 
+use crate::format::{VERSION_1, VERSION_2};
 use crate::huffman::{decode_tokens_into, read_table_into, HuffmanTable, TokenCoder};
-use crate::lz::{HashChain, Token};
+use crate::lz::{check_tokens_from, tokenise_lazy_into, write_tokens, HashChain, Token};
 use crate::middle_out::{decode_parts, encode_parts};
+use crate::v2;
 use crate::EngineError;
 
 /// How the bytes of a coded block are to be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockKind {
-    /// Matched and Huffman-coded: pivot, token count, code table, bits.
+    /// Matched and Huffman-coded, in the form of format version 2: two
+    /// code tables, then the bits.
     Packed,
     /// The plain bytes as they are. Used when coding would not make the
     /// block smaller, so that data which does not compress (a photo, a zip
     /// file, random bytes) never grows.
     Stored,
+}
+
+impl BlockKind {
+    /// The byte that stands in front of a block of this kind in an archive
+    /// of format version 2.
+    pub const fn byte(self) -> u8 {
+        match self {
+            BlockKind::Stored => 0,
+            BlockKind::Packed => 1,
+        }
+    }
+
+    /// The kind a byte in front of a block stands for, if any.
+    pub const fn from_byte(byte: u8) -> Option<Self> {
+        match byte {
+            0 => Some(BlockKind::Stored),
+            1 => Some(BlockKind::Packed),
+            _ => None,
+        }
+    }
 }
 
 /// Compresses blocks, one after another, in memory taken once.
@@ -51,6 +74,7 @@ pub struct Encoder {
     chain: HashChain,
     tokens: Vec<Token>,
     coder: TokenCoder,
+    coder_v2: v2::Coder,
 }
 
 impl Encoder {
@@ -63,6 +87,7 @@ impl Encoder {
             chain: HashChain::new(0, max_depth),
             tokens: Vec::new(),
             coder: TokenCoder::new(),
+            coder_v2: v2::Coder::new(),
         }
     }
 
@@ -74,7 +99,7 @@ impl Encoder {
     ///
     /// Panics if `src` is longer than `u32::MAX` bytes: the packed form
     /// holds the pivot in 32 bits.
-    pub fn pack_block(&mut self, src: &[u8], out: &mut Vec<u8>) {
+    pub fn pack_block_v1(&mut self, src: &[u8], out: &mut Vec<u8>) {
         assert!(
             src.len() as u64 <= u64::from(u32::MAX),
             "a block of more than u32::MAX bytes"
@@ -96,13 +121,45 @@ impl Encoder {
         self.coder.encode_into(&self.tokens, out);
     }
 
-    /// `src` in whichever form is smaller, written over `out`: packed if
-    /// that saves at least one byte, else the plain bytes. Give the returned
-    /// kind to [`Decoder::decompress_block`] together with `src.len()`.
+    /// Packs `src` in the form of format version 2 and leaves the result in
+    /// `out`, which is emptied first: one stream of tokens for the whole
+    /// block, found with lazy matching, lengths and distances Huffman
+    /// coded. The result can be longer than `src` when `src` does not
+    /// compress; [`compress_block`](Self::compress_block) deals with that.
+    ///
+    /// After the first call with a block of some size, a call with a block
+    /// that is not larger takes no memory, as long as `out` has kept its
+    /// room.
     ///
     /// # Panics
     ///
-    /// As [`pack_block`](Self::pack_block).
+    /// If `src` is longer than `u32::MAX` bytes.
+    pub fn pack_block(&mut self, src: &[u8], out: &mut Vec<u8>) {
+        out.clear();
+        self.pack_after(src, out);
+    }
+
+    /// [`pack_block`](Self::pack_block), added to what `out` holds.
+    fn pack_after(&mut self, src: &[u8], out: &mut Vec<u8>) {
+        assert!(
+            src.len() as u64 <= u64::from(u32::MAX),
+            "a block of more than u32::MAX bytes"
+        );
+        self.tokens.clear();
+        self.tokens.reserve(src.len());
+        // Room for the worst case, and for the block as it is with the byte
+        // in front of it, which is what takes its place then.
+        out.reserve(v2::Coder::largest_output(src.len()).max(src.len() + 1));
+        self.chain.reserve(src.len());
+
+        tokenise_lazy_into(&mut self.chain, src, self.max_depth, &mut self.tokens);
+        self.coder_v2.encode_into(&self.tokens, out);
+    }
+
+    /// Compresses `src` into `out`, which is emptied first, and says in
+    /// which form: packed (as [`pack_block`](Self::pack_block) leaves it)
+    /// when that is shorter than `src`, and `src` as it is when not. So
+    /// `out` is never longer than `src`.
     pub fn compress_block(&mut self, src: &[u8], out: &mut Vec<u8>) -> BlockKind {
         self.pack_block(src, out);
         if out.len() < src.len() {
@@ -111,6 +168,23 @@ impl Encoder {
             out.clear();
             out.extend_from_slice(src);
             BlockKind::Stored
+        }
+    }
+
+    /// A block as it stands in an archive of `version`, left in `out`. For
+    /// version 2 that is the byte for its kind and then the block,
+    /// [`compress_block`](Self::compress_block)'s choice of the two forms.
+    pub(crate) fn archive_block(&mut self, version: u8, src: &[u8], out: &mut Vec<u8>) {
+        if version == VERSION_1 {
+            return self.pack_block_v1(src, out);
+        }
+        out.clear();
+        out.push(BlockKind::Packed.byte());
+        self.pack_after(src, out);
+        if out.len() > src.len() {
+            out.clear();
+            out.push(BlockKind::Stored.byte());
+            out.extend_from_slice(src);
         }
     }
 }
@@ -124,6 +198,7 @@ pub struct Decoder {
     table: HuffmanTable,
     lengths_map: Vec<u8>,
     tokens: Vec<Token>,
+    reader_v2: v2::Reader,
 }
 
 impl Default for Decoder {
@@ -140,6 +215,7 @@ impl Decoder {
             table: HuffmanTable::empty(0),
             lengths_map: Vec::new(),
             tokens: Vec::new(),
+            reader_v2: v2::Reader::new(),
         }
     }
 
@@ -169,8 +245,59 @@ impl Decoder {
                 out.extend_from_slice(src);
                 Ok(())
             }
-            BlockKind::Packed => self.unpack(src, expected_len, out),
+            BlockKind::Packed => self.unpack_v2(src, expected_len, out),
         }
+    }
+
+    /// Decodes a block packed in the form of format version 1 (what
+    /// [`Encoder::pack_block_v1`] leaves) into `out`, which is emptied
+    /// first. The same checks as [`decompress_block`](Self::decompress_block).
+    pub fn decompress_block_v1(
+        &mut self,
+        src: &[u8],
+        expected_len: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<(), EngineError> {
+        out.clear();
+        self.unpack(src, expected_len, out)
+    }
+
+    /// A block as it stands in an archive of `version`, decoded into `out`.
+    pub(crate) fn archive_block(
+        &mut self,
+        version: u8,
+        src: &[u8],
+        expected_len: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<(), EngineError> {
+        if version == VERSION_1 {
+            return self.decompress_block_v1(src, expected_len, out);
+        }
+        debug_assert_eq!(version, VERSION_2);
+        let Some((&kind, body)) = src.split_first() else {
+            return Err(EngineError::Truncated);
+        };
+        let Some(kind) = BlockKind::from_byte(kind) else {
+            return Err(EngineError::InvalidHeader);
+        };
+        self.decompress_block(kind, body, expected_len, out)
+    }
+
+    /// A block in the packed form of version 2. Everything is checked
+    /// before the first byte is written to `out`.
+    fn unpack_v2(
+        &mut self,
+        src: &[u8],
+        expected_len: usize,
+        out: &mut Vec<u8>,
+    ) -> Result<(), EngineError> {
+        self.reader_v2
+            .decode_into(src, expected_len, &mut self.tokens)?;
+        check_tokens_from(&self.tokens, expected_len, v2::SHORTEST_COPY)?;
+        out.try_reserve_exact(expected_len)
+            .map_err(|_| EngineError::LimitExceeded)?;
+        write_tokens(&self.tokens, out);
+        Ok(())
     }
 
     fn unpack(

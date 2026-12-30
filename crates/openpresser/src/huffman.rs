@@ -18,10 +18,10 @@ mod bitio;
 
 use crate::lz::Token;
 use crate::EngineError;
-use bitio::BitReader;
+pub(crate) use bitio::BitReader;
 pub use bitio::BitWriter;
 
-const MAX_CODE_LEN: usize = 15;
+pub(crate) const MAX_CODE_LEN: usize = 15;
 /// End-of-block symbol. Must be > 256 + MAX_MATCH (= 256 + 258 = 514).
 const EOB: u16 = 515;
 
@@ -215,6 +215,19 @@ pub(crate) fn choose_lengths(
     scratch: &mut LengthScratch,
     lengths_map: &mut Vec<u8>,
 ) -> bool {
+    choose_lengths_with(freqs, Some(EOB), scratch, lengths_map)
+}
+
+/// [`choose_lengths`] for any alphabet. `always` is a symbol that gets a
+/// code even when it has no count (version 1's end-of-block symbol), and
+/// the table is made long enough to hold it. With `None` only the symbols
+/// with a count get one, and the table is as long as `freqs`.
+pub(crate) fn choose_lengths_with(
+    freqs: &[u64],
+    always: Option<u16>,
+    scratch: &mut LengthScratch,
+    lengths_map: &mut Vec<u8>,
+) -> bool {
     let n = freqs.len();
     let LengthScratch {
         leaves,
@@ -234,10 +247,17 @@ pub(crate) fn choose_lengths(
         lengths_map.resize(n, 0);
         return false;
     }
-    // Always include EOB (if it has no count, with a count of 1).
-    if EOB as usize >= n || freqs[EOB as usize] == 0 {
-        leaves.push((1, leaves.len() as u32, EOB));
-    }
+    // Always include the symbol asked for (if it has no count, with a count
+    // of 1).
+    let alphabet = match always {
+        Some(symbol) => {
+            if symbol as usize >= n || freqs[symbol as usize] == 0 {
+                leaves.push((1, leaves.len() as u32, symbol));
+            }
+            n.max(symbol as usize + 1)
+        }
+        None => n,
+    };
 
     // If only one unique symbol, assign length 1
     if leaves.len() == 1 {
@@ -246,7 +266,7 @@ pub(crate) fn choose_lengths(
         lengths_map[symbol] = 1;
         return true;
     }
-    lengths_map.resize(n.max(EOB as usize + 1), 0);
+    lengths_map.resize(alphabet, 0);
 
     // By count, then by the order listed: no two keys are equal, so this is
     // the order a stable sort by count would give.

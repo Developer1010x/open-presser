@@ -56,6 +56,7 @@ fn the_plain_calls_use_the_default_limits() {
 
     let big_block = DecodeLimits::default().max_block_bytes as u32 + 1;
     let header = PpmoHeader {
+        version: openpresser::format::VERSION_1,
         flags: 0,
         block_count: 1,
         original_size: big_block as u64,

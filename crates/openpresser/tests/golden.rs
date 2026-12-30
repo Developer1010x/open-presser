@@ -1,13 +1,17 @@
-//! Archives the compressor made before its inside was rebuilt, kept as
-//! files. The compressor must go on making exactly these bytes, and the
-//! decoder must go on reading them.
+//! Archives of format version 1, made by the compressor before its inside
+//! was rebuilt and before version 2 existed, kept as files.
 //!
-//! PPMO has no stored version of "what the compressor chooses": a change in
-//! how matches are found, where the pivot falls, or how code lengths are
-//! picked would change archives without failing any round-trip test. These
-//! files are what notices.
+//! Two promises hang on them:
 //!
-//! To make them again after a change that is MEANT to alter the output:
+//! - **Every build goes on reading them**, to the same bytes. Version 2 of
+//!   the format did not take the reader of version 1 away.
+//! - **`compress_v1` goes on making exactly these bytes.** Version 1 has
+//!   no stored version of "what the compressor chooses": a change in how
+//!   its matches are found, where the pivot falls, or how code lengths are
+//!   picked would change its archives without failing any round-trip test.
+//!
+//! To make them again after a change that is MEANT to alter what
+//! `compress_v1` writes:
 //!
 //! ```sh
 //! OPENPRESSER_WRITE_GOLDEN=1 cargo test -p openpresser --test golden
@@ -18,7 +22,7 @@
 use std::path::PathBuf;
 
 use openpresser::format::crc32;
-use openpresser::{compress, decompress, verify, CompressOptions};
+use openpresser::{compress_v1, decompress, verify, CompressOptions};
 
 fn folder() -> PathBuf {
     PathBuf::from(concat!(
@@ -122,7 +126,7 @@ fn the_compressor_still_makes_the_same_archives() {
                 max_depth,
                 parallel,
             };
-            let made = compress(&plain, &options).unwrap();
+            let made = compress_v1(&plain, &options).unwrap();
             let file = folder.join(format!(
                 "{name}{}.ppmo",
                 if parallel { ".parallel" } else { "" }
@@ -167,7 +171,7 @@ fn the_sample_text_still_compresses_to_the_same_bytes() {
             max_depth,
             parallel,
         };
-        let made = compress(&plain, &options).unwrap();
+        let made = compress_v1(&plain, &options).unwrap();
         // The header is written out, and only what follows it is summed. A
         // CRC over the whole archive could not see a change in the header:
         // the header ends with its own CRC, and a CRC over "bytes, then the

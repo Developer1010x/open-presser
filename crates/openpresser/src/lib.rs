@@ -38,9 +38,10 @@ pub mod info;
 pub mod lz;
 pub(crate) mod middle_out;
 pub mod stream;
+mod v2;
 
 pub use codec::{BlockKind, Decoder, Encoder};
-pub use compress::{compress, CompressOptions};
+pub use compress::{compress, compress_v1, CompressOptions};
 pub use decompress::{decompress, decompress_with_limits, DecodeLimits};
 pub use info::{inspect, verify, verify_with_limits, ArchiveInfo};
 pub use stream::{compress_stream, decompress_stream, ArchiveReader, ArchiveWriter};

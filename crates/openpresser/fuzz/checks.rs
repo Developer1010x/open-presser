@@ -16,8 +16,8 @@ use openpresser::block::{compress_block as pack_once, decompress_block as decode
 use openpresser::format::crc32;
 use openpresser::huffman::{decode_tokens, deserialise_table as read_table};
 use openpresser::{
-    compress, decompress_with_limits, inspect, verify, verify_with_limits, ArchiveReader,
-    ArchiveWriter, BlockKind, CompressOptions, DecodeLimits, Decoder, Encoder,
+    compress, compress_v1, decompress_with_limits, inspect, verify, verify_with_limits,
+    ArchiveReader, ArchiveWriter, BlockKind, CompressOptions, DecodeLimits, Decoder, Encoder,
 };
 
 thread_local! {
@@ -96,21 +96,33 @@ pub fn decompress_block(data: &[u8]) {
     };
     let expected = u32::from_le_bytes([length[0], length[1], length[2], 0]) as usize & 0xF_FFFF;
 
-    let fresh = decode_block(block, expected);
-    if let Ok(bytes) = &fresh {
+    // The same bytes read as a block of each packed form: the one of
+    // format version 1 and the one of version 2.
+    let fresh_v1 = decode_block(block, expected);
+    let mut fresh_v2 = Vec::new();
+    let fresh_v2 = Decoder::new()
+        .decompress_block(BlockKind::Packed, block, expected, &mut fresh_v2)
+        .map(|()| fresh_v2);
+    for bytes in [&fresh_v1, &fresh_v2].into_iter().flatten() {
         // Never more and never fewer bytes than the caller asked for.
         assert_eq!(bytes.len(), expected);
     }
 
     KEPT.with_borrow_mut(|(_, decoder)| {
-        // The decoder that has decoded other blocks before answers as the
-        // one that has decoded none.
+        // The decoder that has decoded other blocks before, of both forms,
+        // answers as the one that has decoded none.
         let mut out = vec![0xEE; 5];
-        let kept = decoder.decompress_block(BlockKind::Packed, block, expected, &mut out);
-        match (&fresh, &kept) {
+        let kept = decoder.decompress_block_v1(block, expected, &mut out);
+        match (&fresh_v1, &kept) {
             (Ok(bytes), Ok(())) => assert!(*bytes == out, "the kept decoder gives other bytes"),
             (Err(_), Err(_)) => assert!(out.is_empty(), "bytes left after an error"),
-            _ => panic!("the kept decoder and a fresh one do not agree"),
+            _ => panic!("the kept decoder and a fresh one do not agree (version 1)"),
+        }
+        let kept = decoder.decompress_block(BlockKind::Packed, block, expected, &mut out);
+        match (&fresh_v2, &kept) {
+            (Ok(bytes), Ok(())) => assert!(*bytes == out, "the kept decoder gives other bytes"),
+            (Err(_), Err(_)) => assert!(out.is_empty(), "bytes left after an error"),
+            _ => panic!("the kept decoder and a fresh one do not agree (version 2)"),
         }
 
         // The same bytes as a block kept plain: right if and only if they
@@ -183,6 +195,15 @@ pub fn roundtrip(data: &[u8]) {
         .into_inner();
     assert!(streamed == archive, "the writer makes another archive");
 
+    // The same data as an archive of format version 1, which is still
+    // written on request and always read.
+    let old = compress_v1(plain, &options).expect("these options are valid");
+    assert_eq!(inspect(&old).expect("a readable header").version, 1);
+    assert_eq!(info.version, 2);
+    let restored =
+        decompress_with_limits(&old, &DecodeLimits::UNLIMITED).expect("our own archive decodes");
+    assert!(restored == plain, "the restored bytes differ (version 1)");
+
     // One block through the kept encoder and decoder, in both forms.
     let block = &plain[..plain.len().min(block_size)];
     KEPT.with_borrow_mut(|(_, decoder)| {
@@ -190,15 +211,25 @@ pub fn roundtrip(data: &[u8]) {
         // decoder is the kept one.
         let mut encoder = Encoder::new(max_depth);
         let (mut coded, mut back) = (Vec::new(), Vec::new());
-        encoder.pack_block(block, &mut coded);
+        encoder.pack_block_v1(block, &mut coded);
         assert!(
             coded == pack_once(block, &options),
-            "pack_block and compress_block differ"
+            "pack_block_v1 and block::compress_block differ"
         );
+        decoder
+            .decompress_block_v1(&coded, block.len(), &mut back)
+            .expect("our own block decodes");
+        assert!(back == block, "the block came back changed (version 1)");
+
         // The same encoder again gives the same bytes again.
+        encoder.pack_block(block, &mut coded);
         let first = coded.clone();
         encoder.pack_block(block, &mut coded);
         assert!(coded == first, "an encoder used twice gives other bytes");
+        decoder
+            .decompress_block(BlockKind::Packed, &coded, block.len(), &mut back)
+            .expect("our own block decodes");
+        assert!(back == block, "the packed block came back changed");
 
         let kind = encoder.compress_block(block, &mut coded);
         assert!(coded.len() <= block.len() || kind == BlockKind::Packed && block.is_empty());
@@ -215,16 +246,19 @@ pub fn roundtrip(data: &[u8]) {
     KEPT.with_borrow_mut(|(encoder, _)| {
         // And the encoder that has coded other blocks, at its own depth,
         // against a fresh one at that depth.
-        let mut coded = Vec::new();
-        encoder.pack_block(block, &mut coded);
+        let (mut coded, mut fresh) = (Vec::new(), Vec::new());
+        encoder.pack_block_v1(block, &mut coded);
         let depth_32 = CompressOptions {
             max_depth: 32,
             ..options.clone()
         };
         assert!(
             coded == pack_once(block, &depth_32),
-            "the kept encoder gives other bytes"
+            "the kept encoder gives other bytes (version 1)"
         );
+        encoder.pack_block(block, &mut coded);
+        Encoder::new(32).pack_block(block, &mut fresh);
+        assert!(coded == fresh, "the kept encoder gives other bytes");
     });
 }
 
@@ -258,6 +292,22 @@ fn archives() -> &'static [Vec<u8>] {
                 parallel: false,
             };
             made.push(compress(plain, &options).expect("valid options"));
+        }
+        // The same in format version 1, after the others, so that an input
+        // found before version 2 existed still picks an archive of the
+        // shape it picked then.
+        for (plain, block_size) in [
+            (&text[..], 65536),
+            (&text[..], 100),
+            (&noise[..], 256),
+            (&zeros[..], 1024),
+        ] {
+            let options = CompressOptions {
+                block_size,
+                max_depth: 32,
+                parallel: false,
+            };
+            made.push(compress_v1(plain, &options).expect("valid options"));
         }
         made
     })

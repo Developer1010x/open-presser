@@ -30,7 +30,7 @@ impl BitWriter {
 
     /// A writer that adds its bytes to the end of `buf`, in the memory `buf`
     /// already has. [`finish`](Self::finish) hands the buffer back.
-    pub(super) fn appending_to(buf: Vec<u8>) -> Self {
+    pub(crate) fn appending_to(buf: Vec<u8>) -> Self {
         BitWriter {
             buf,
             acc: 0,
@@ -115,12 +115,17 @@ impl<'a> BitReader<'a> {
     /// How many bits are left to read, in the accumulator and behind it.
     /// In 64 bits: on a 32-bit machine a slice can hold more bits than a
     /// `usize` can count.
-    pub(super) fn bits_left(&self) -> u64 {
+    pub(crate) fn bits_left(&self) -> u64 {
         u64::from(self.bits) + (self.data.len() - self.pos) as u64 * 8
     }
 
     /// Read exactly `n` bits as a u32.
     pub fn read_bits(&mut self, n: u8) -> Result<u32, EngineError> {
+        // Nothing asked for: nothing read. (With a full accumulator the
+        // shifts below would be by 64 bits, which is not allowed.)
+        if n == 0 {
+            return Ok(0);
+        }
         self.refill();
         if self.bits < n as u32 {
             return Err(EngineError::Truncated);

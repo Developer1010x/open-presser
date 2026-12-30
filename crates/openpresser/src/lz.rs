@@ -162,6 +162,61 @@ pub fn tokenise(data: &[u8], max_depth: usize) -> Vec<Token> {
 
 /// [`tokenise`] with a chain and a token list of the caller's, both used
 /// again from block to block. The tokens are added to the end of `tokens`.
+/// A match this long is taken as it is: the next position is not tried.
+const LAZY_LIMIT: u16 = 32;
+
+/// As [`tokenise_into`], but before a match is taken the next position is
+/// tried too. If a longer match starts there, the byte here goes out as a
+/// literal and the longer match is used (and is itself tried against the
+/// position after it). This is "lazy matching", as zlib does it.
+pub(crate) fn tokenise_lazy_into(
+    chain: &mut HashChain,
+    data: &[u8],
+    max_depth: usize,
+    tokens: &mut Vec<Token>,
+) {
+    chain.reset(data.len(), max_depth);
+    let mut pos = 0;
+    // The match found at `pos` on the turn before, when `pos` was the
+    // "next position". `pos` is in the chain already then.
+    let mut found_ahead: Option<(u16, u16)> = None;
+
+    while pos < data.len() {
+        let here = found_ahead.take().or_else(|| {
+            chain.insert(data, pos);
+            chain.find_longest_match_forward(data, pos)
+        });
+        let Some((distance, length)) = here else {
+            tokens.push(Token::Literal(data[pos]));
+            pos += 1;
+            continue;
+        };
+
+        // How many of the positions the match covers are in the chain.
+        let mut inserted = 1;
+        if length < LAZY_LIMIT && pos + 1 < data.len() {
+            chain.insert(data, pos + 1);
+            inserted = 2;
+            if let Some((next_distance, next_length)) =
+                chain.find_longest_match_forward(data, pos + 1)
+            {
+                if next_length > length {
+                    tokens.push(Token::Literal(data[pos]));
+                    pos += 1;
+                    found_ahead = Some((next_distance, next_length));
+                    continue;
+                }
+            }
+        }
+        tokens.push(Token::Match { distance, length });
+        // `pos + length <= data.len()`: the search never looks past the end.
+        for i in inserted..length as usize {
+            chain.insert(data, pos + i);
+        }
+        pos += length as usize;
+    }
+}
+
 pub(crate) fn tokenise_into(
     chain: &mut HashChain,
     data: &[u8],
@@ -221,6 +276,17 @@ pub fn detokenise(tokens: &[Token], expected_len: usize) -> Result<Vec<u8>, Engi
 ///
 /// After `Ok`, [`write_tokens`] with the same tokens cannot fail.
 pub(crate) fn check_tokens(tokens: &[Token], expected_len: usize) -> Result<(), EngineError> {
+    check_tokens_from(tokens, expected_len, MIN_MATCH)
+}
+
+/// [`check_tokens`] with the shortest copy allowed given by the caller:
+/// version 1 has no copy under [`MIN_MATCH`] bytes, version 2 can name one
+/// of three.
+pub(crate) fn check_tokens_from(
+    tokens: &[Token],
+    expected_len: usize,
+    shortest: usize,
+) -> Result<(), EngineError> {
     // `made` is how many bytes there would be before each token, which is
     // all a copy needs to be judged by.
     let mut made: usize = 0;
@@ -230,7 +296,7 @@ pub(crate) fn check_tokens(tokens: &[Token], expected_len: usize) -> Result<(), 
             Token::Match { distance, length } => {
                 let dist = *distance as usize;
                 let len = *length as usize;
-                if dist == 0 || dist > made || !(MIN_MATCH..=MAX_MATCH).contains(&len) {
+                if dist == 0 || dist > made || !(shortest..=MAX_MATCH).contains(&len) {
                     return Err(EngineError::InvalidMatch);
                 }
                 len

@@ -15,8 +15,17 @@ use crate::EngineError;
 
 /// Magic bytes at offset 0 of every PPMO archive.
 pub const MAGIC: &[u8; 4] = b"PPMO";
-/// PPMO format version this build reads and writes.
-pub const VERSION: u8 = 0x01;
+/// Format version 1: every block is packed, in the form with a pivot and
+/// plain 16-bit distances. Still read; written only by
+/// [`compress_v1`](crate::compress_v1).
+pub const VERSION_1: u8 = 0x01;
+/// Format version 2: every block starts with a byte that says whether it
+/// is stored as it is (0) or packed (1), and a packed block is in the form
+/// with coded distances.
+pub const VERSION_2: u8 = 0x02;
+/// The version written by [`compress`](crate::compress) and
+/// [`ArchiveWriter`](crate::ArchiveWriter).
+pub const VERSION: u8 = VERSION_2;
 /// Flag bit set in the header when the blocks were compressed in parallel.
 pub const FLAG_PARALLEL: u8 = 0x01;
 /// Length of the fixed-size part of the header, before the block directory.
@@ -58,6 +67,8 @@ const fn make_crc_table() -> [u32; 256] {
 /// The fixed-size part of a PPMO archive header.
 #[derive(Debug, Clone)]
 pub struct PpmoHeader {
+    /// The format version: [`VERSION_1`] or [`VERSION_2`].
+    pub version: u8,
     /// Bit flags describing how the archive was produced. See
     /// [`FLAG_PARALLEL`].
     pub flags: u8,
@@ -87,7 +98,7 @@ pub fn write_header(hdr: &PpmoHeader, directory: &[BlockEntry]) -> Vec<u8> {
 
     // bytes 0..22 (before CRC field)
     buf.extend_from_slice(MAGIC); // 0
-    buf.push(VERSION); // 4
+    buf.push(hdr.version); // 4
     buf.push(hdr.flags); // 5
     buf.extend_from_slice(&hdr.block_count.to_le_bytes()); // 6
     buf.extend_from_slice(&hdr.original_size.to_le_bytes()); // 10
@@ -163,7 +174,8 @@ pub(crate) fn parse_base(base: &[u8; HEADER_BASE_LEN]) -> Result<PpmoHeader, Eng
     if &base[0..4] != MAGIC {
         return Err(EngineError::BadMagic);
     }
-    if base[4] != VERSION {
+    let version = base[4];
+    if version != VERSION_1 && version != VERSION_2 {
         return Err(EngineError::UnsupportedVersion);
     }
 
@@ -181,6 +193,7 @@ pub(crate) fn parse_base(base: &[u8; HEADER_BASE_LEN]) -> Result<PpmoHeader, Eng
         return Err(EngineError::InvalidHeader);
     }
     Ok(PpmoHeader {
+        version,
         flags,
         block_count,
         original_size,
@@ -196,10 +209,26 @@ pub(crate) fn largest_packed_len(plain_len: u32) -> u64 {
     8 + 2 + 516 * 3 + 4 * u64::from(plain_len) + 2
 }
 
+/// Whether a block of `plain_len` bytes can take `compressed_len` bytes in
+/// an archive of this version.
+///
+/// Version 2: at least the byte that says what kind of block it is, and at
+/// most that byte and the block as it is. A packed block that is not
+/// shorter than its data has no reason to exist, and is refused: so a
+/// reader never holds more of the archive than one block and one byte.
+fn block_len_ok(version: u8, compressed_len: u32, plain_len: u32) -> bool {
+    if version == VERSION_1 {
+        u64::from(compressed_len) <= largest_packed_len(plain_len)
+    } else {
+        compressed_len >= 1 && u64::from(compressed_len) <= u64::from(plain_len) + 1
+    }
+}
+
 /// Checks the entries of a block directory one after another against the
 /// header, as they are read: from a slice, or from a stream that has not
 /// been read to its end.
 pub(crate) struct DirectoryCheck {
+    version: u8,
     block_count: u32,
     block_size: u32,
     original_size: u64,
@@ -211,6 +240,7 @@ pub(crate) struct DirectoryCheck {
 impl DirectoryCheck {
     pub(crate) fn new(header: &PpmoHeader) -> Self {
         Self {
+            version: header.version,
             block_count: header.block_count,
             block_size: header.block_size,
             original_size: header.original_size,
@@ -234,7 +264,7 @@ impl DirectoryCheck {
         } else {
             uncompressed_len == self.block_size
         };
-        if !length_ok || u64::from(compressed_len) > largest_packed_len(uncompressed_len) {
+        if !length_ok || !block_len_ok(self.version, compressed_len, uncompressed_len) {
             return Err(EngineError::InvalidHeader);
         }
         // Two sums of at most 2^32 values below 2^32 each: no overflow.
@@ -271,6 +301,7 @@ mod tests {
     #[test]
     fn header_round_trip() {
         let hdr = PpmoHeader {
+            version: VERSION_1,
             flags: FLAG_PARALLEL,
             block_count: 3,
             original_size: 2 * 65536 + 1024,
@@ -322,6 +353,7 @@ mod tests {
     fn header_bad_magic() {
         let mut bytes = write_header(
             &PpmoHeader {
+                version: VERSION_1,
                 flags: 0,
                 block_count: 0,
                 original_size: 0,
@@ -337,6 +369,7 @@ mod tests {
     fn header_bad_crc() {
         let mut bytes = write_header(
             &PpmoHeader {
+                version: VERSION_1,
                 flags: 0,
                 block_count: 0,
                 original_size: 0,
