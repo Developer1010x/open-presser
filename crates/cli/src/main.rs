@@ -20,7 +20,9 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
-use weissman::{compute_score, display_score};
+use weissman::{
+    compute_score, display_score, gzip_compress, gzip_decompress, zstd_compress, zstd_decompress,
+};
 
 /// The files this tool opens are the user's own, of any size the user chose
 /// to make. The library's default limits are for input from somebody else.
@@ -88,6 +90,10 @@ enum Commands {
         /// Number of iterations per measurement (averaged)
         #[arg(long = "iters", default_value_t = 3)]
         iters: usize,
+        /// Measure gzip (level 6) and zstd (level 3) on the same corpora
+        /// too, and PPMO on one thread, each in a row of its own
+        #[arg(long = "compare")]
+        compare: bool,
         /// Extra files to measure alongside the built-in synthetic corpora
         #[arg(value_name = "FILE")]
         files: Vec<PathBuf>,
@@ -124,7 +130,17 @@ fn main() -> Result<()> {
         Commands::Decompress { input, output } => cmd_decompress(&input, &output),
         Commands::Bench { input, iters } => cmd_bench(&input, iters),
         Commands::Score { input } => cmd_score(&input),
-        Commands::Measure { iters, files } => cmd_measure(iters, &files),
+        Commands::Measure {
+            iters,
+            compare,
+            files,
+        } => {
+            if compare {
+                cmd_compare(iters, &files)
+            } else {
+                cmd_measure(iters, &files)
+            }
+        }
         Commands::Info { input } => cmd_info(&input),
         Commands::Verify { input } => cmd_verify(&input),
     }
@@ -352,6 +368,203 @@ fn cmd_measure(iters: usize, files: &[PathBuf]) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// `measure --compare`: the same corpora and the same timing as `measure`,
+/// with one row for each of four codecs, so that PPMO can be read against
+/// the tools everybody has.
+///
+/// - `ppmo`: the library's `compress` as it is by default, which uses the
+///   threads the machine has.
+/// - `ppmo 1 thread`: the same with `parallel` off. The other two run on
+///   one thread, so this is the row to compare with them; it is also what
+///   a caller that codes one block at a time gets.
+/// - `gzip -6` and `zstd -3`: both at their default level.
+///
+/// Two more corpora are built in here: a log and a file of JSON records,
+/// about 1 MiB each, made the same way on every machine.
+fn cmd_compare(iters: usize, files: &[PathBuf]) -> Result<()> {
+    let iters = iters.max(1);
+    let mut corpora: Vec<(String, Vec<u8>)> = vec![
+        ("synthetic/text-64k".into(), synthetic_text(64 * 1024)),
+        ("synthetic/random-64k".into(), synthetic_random(64 * 1024)),
+        ("synthetic/zeros-64k".into(), vec![0u8; 64 * 1024]),
+        ("synthetic/log-1m".into(), synthetic_log(1024 * 1024)),
+        ("synthetic/json-1m".into(), synthetic_json(1024 * 1024)),
+    ];
+    for path in files {
+        let data = read_input(path)?;
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+        corpora.push((escape_label(name), data));
+    }
+
+    type Pack = Box<dyn Fn(&[u8]) -> Result<Vec<u8>>>;
+    let ppmo = |parallel: bool| -> Pack {
+        Box::new(move |data| {
+            let opts = CompressOptions {
+                parallel,
+                ..CompressOptions::default()
+            };
+            compress(data, &opts).context("compression failed")
+        })
+    };
+    let unpack_ppmo = || -> Pack {
+        Box::new(|p| decompress_with_limits(p, &LIMITS).context("decompression failed"))
+    };
+    let codecs: Vec<(&str, Pack, Pack)> = vec![
+        ("ppmo", ppmo(true), unpack_ppmo()),
+        ("ppmo 1 thread", ppmo(false), unpack_ppmo()),
+        (
+            "gzip -6",
+            Box::new(gzip_compress),
+            Box::new(gzip_decompress),
+        ),
+        (
+            "zstd -3",
+            Box::new(zstd_compress),
+            Box::new(zstd_decompress),
+        ),
+    ];
+
+    println!("# PPMO against gzip and zstd");
+    println!();
+    println!(
+        "`openpresser measure --compare --iters {iters}` on {} corpora. Each row is the \
+         average of {iters} runs; numbers are machine-specific — compare \
+         rows of one run, not runs on different hosts.",
+        corpora.len()
+    );
+    println!();
+    println!("| Corpus | Codec | Bytes | Packed | Ratio | Compress MB/s | Decompress MB/s |");
+    println!("|---|---|---:|---:|---:|---:|---:|");
+
+    for (label, data) in &corpora {
+        for (codec, pack, unpack) in &codecs {
+            // One run of each that is not timed, and that is checked: a
+            // codec that gives back other bytes has no place in the table.
+            let packed = pack(data)?;
+            let back = unpack(&packed)?;
+            anyhow::ensure!(
+                back == *data,
+                "{codec} on {label}: the bytes came back changed"
+            );
+
+            let c_elapsed = time_average(iters, || {
+                pack(data).expect("warm-up already succeeded");
+            });
+            let d_elapsed = time_average(iters, || {
+                unpack(&packed).expect("warm-up already succeeded");
+            });
+            let ratio = if packed.is_empty() {
+                1.0
+            } else {
+                data.len() as f64 / packed.len() as f64
+            };
+            println!(
+                "| {label} | {codec} | {} | {} | {ratio:.4}× | {:.2} | {:.2} |",
+                data.len(),
+                packed.len(),
+                throughput_mbs(data.len(), c_elapsed),
+                throughput_mbs(data.len(), d_elapsed),
+            );
+        }
+    }
+
+    Ok(())
+}
+
+/// A stream of numbers that is the same on every machine (SplitMix64).
+fn numbers(mut state: u64) -> impl FnMut() -> u64 {
+    move || {
+        state = state.wrapping_add(0x9E3779B97F4A7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+        z ^ (z >> 31)
+    }
+}
+
+/// About `size` bytes of lines as a server writes them: a time that goes
+/// up, a level, a part of the program, and a message with numbers in it.
+fn synthetic_log(size: usize) -> Vec<u8> {
+    const LEVELS: [&str; 5] = ["INFO", "INFO", "INFO", "WARN", "DEBUG"];
+    const PARTS: [&str; 6] = [
+        "net::session",
+        "net::files",
+        "window",
+        "pipeline::webrtc",
+        "gate",
+        "discovery",
+    ];
+    const MESSAGES: [&str; 8] = [
+        "connection {} accepted from 192.168.1.{}",
+        "frame {} decoded in {} us",
+        "transfer {} wrote chunk {} to disk",
+        "ability request {} answered with code {}",
+        "ice candidate {} gathered on interface {}",
+        "prompt {} dismissed after {} ms",
+        "block {} acknowledged, window now {}",
+        "peer {} sent keepalive, round trip {} ms",
+    ];
+    let mut next = numbers(1);
+    let mut out = Vec::with_capacity(size + 128);
+    let mut millis: u64 = 1_798_000_000_000;
+    while out.len() < size {
+        let r = next();
+        millis += r % 900;
+        let message = MESSAGES[(r >> 8) as usize % MESSAGES.len()]
+            .replacen("{}", &((r >> 16) % 5000).to_string(), 1)
+            .replacen("{}", &((r >> 32) % 250).to_string(), 1);
+        out.extend_from_slice(
+            format!(
+                "2026-12-30T{:02}:{:02}:{:02}.{:03}Z {:5} {}: {}\n",
+                (millis / 3_600_000) % 24,
+                (millis / 60_000) % 60,
+                (millis / 1000) % 60,
+                millis % 1000,
+                LEVELS[(r >> 4) as usize % LEVELS.len()],
+                PARTS[(r >> 12) as usize % PARTS.len()],
+                message
+            )
+            .as_bytes(),
+        );
+    }
+    out.truncate(size);
+    out
+}
+
+/// About `size` bytes of JSON: an array of records with the same keys and
+/// values of several kinds.
+fn synthetic_json(size: usize) -> Vec<u8> {
+    const NAMES: [&str; 8] = [
+        "asha", "bharat", "chitra", "dev", "esha", "farid", "gauri", "hari",
+    ];
+    const CITIES: [&str; 5] = ["Bengaluru", "Mysuru", "Hubballi", "Mangaluru", "Udupi"];
+    let mut next = numbers(2);
+    let mut out = Vec::with_capacity(size + 256);
+    out.push(b'[');
+    let mut id = 0u64;
+    while out.len() < size {
+        let r = next();
+        id += 1 + r % 3;
+        out.extend_from_slice(
+            format!(
+                "{{\"id\":{id},\"name\":\"{}\",\"city\":\"{}\",\"active\":{},\"score\":{}.{:02},\
+\"tags\":[\"t{}\",\"t{}\"],\"token\":\"{:016x}\"}},\n",
+                NAMES[(r >> 3) as usize % NAMES.len()],
+                CITIES[(r >> 9) as usize % CITIES.len()],
+                r & 1 == 0,
+                (r >> 20) % 100,
+                (r >> 28) % 100,
+                (r >> 36) % 12,
+                (r >> 40) % 12,
+                next()
+            )
+            .as_bytes(),
+        );
+    }
+    out.truncate(size);
+    out
 }
 
 /// Make an arbitrary string safe to sit between two `|` in a markdown table

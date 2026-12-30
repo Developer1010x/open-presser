@@ -268,6 +268,7 @@ target. How to fuzz for longer, and what the runs so far found, is in
 - [Requirements](docs/REQUIREMENTS.md)
 - [Design](docs/DESIGN.md)
 - [Fuzzing](docs/FUZZING.md)
+- [How PPMO compares with gzip and zstd](docs/BENCH.md)
 
 ## Licence
 

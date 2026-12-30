@@ -100,14 +100,23 @@ A change that moves `Compress MB/s` or `Decompress MB/s` on a stable row by
 more than ~5 % without changing the ratio is worth a one-line commit
 message explaining which part of the pipeline got faster or slower.
 
+## Against gzip and zstd
+
+`openpresser measure --compare` measures the same way and adds, for every
+corpus, a row for PPMO on one thread, one for gzip at level 6 and one for
+zstd at level 3. It also builds in a log and a file of JSON records of about
+1 MiB each. `docs/BENCH.md` holds the tables made with it, the files they
+were made on, and what they are compared with.
+
 ## What this harness does *not* do
 
 * Statistical significance. A three-iteration average is a smoke test, not
   a p-value; for a real regression hunt, use `cargo bench` with Criterion
   (the `benches/compression.rs` harness), which reports confidence
   intervals and keeps a rolling baseline.
-* Cross-codec comparison. For PPMO against gzip and zstd, use
-  `openpresser score <file>` or `openpresser bench <file> --iters N`.
+* Cross-codec comparison, unless asked: `measure --compare` (above) adds
+  gzip and zstd. `openpresser score <file>` and `openpresser bench <file>`
+  give the Weissman score for one file.
 * Peak compression ratio. The subcommand uses the default
   `CompressOptions`; the best ratio comes from tuning `max_depth` and
   `block_size`, which is a tuning exercise, not a measurement one.
