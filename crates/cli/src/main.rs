@@ -5,6 +5,7 @@
 //!   openpresser decompress <input> <output>
 //!   openpresser bench      <input> [--iters 3]
 //!   openpresser score      <input>
+//!   openpresser measure    [--iters 3] [FILE…]
 //!   openpresser info       <input>
 //!   openpresser verify     <input>
 
@@ -17,7 +18,7 @@ use openpresser::{
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use weissman::{compute_score, display_score};
 
 /// The files this tool opens are the user's own, of any size the user chose
@@ -81,6 +82,16 @@ enum Commands {
         input: PathBuf,
     },
 
+    /// Measure ratio and throughput across a fixed set of corpora (markdown)
+    Measure {
+        /// Number of iterations per measurement (averaged)
+        #[arg(long = "iters", default_value_t = 3)]
+        iters: usize,
+        /// Extra files to measure alongside the built-in synthetic corpora
+        #[arg(value_name = "FILE")]
+        files: Vec<PathBuf>,
+    },
+
     /// Show metadata about a PPMO archive (no full decompression)
     Info {
         /// Input PPMO file
@@ -112,6 +123,7 @@ fn main() -> Result<()> {
         Commands::Decompress { input, output } => cmd_decompress(&input, &output),
         Commands::Bench { input, iters } => cmd_bench(&input, iters),
         Commands::Score { input } => cmd_score(&input),
+        Commands::Measure { iters, files } => cmd_measure(iters, &files),
         Commands::Info { input } => cmd_info(&input),
         Commands::Verify { input } => cmd_verify(&input),
     }
@@ -256,6 +268,141 @@ fn cmd_score(input: &Path) -> Result<()> {
     display_score(&ws);
 
     Ok(())
+}
+
+// ── Measure ──────────────────────────────────────────────────────────────
+
+/// Emit a reproducible markdown table of ratio and throughput across a fixed
+/// set of synthetic corpora, plus any files passed in.
+fn cmd_measure(iters: usize, files: &[PathBuf]) -> Result<()> {
+    let iters = iters.max(1);
+    let mut corpora: Vec<(String, Vec<u8>)> = vec![
+        ("synthetic/text-64k".into(), synthetic_text(64 * 1024)),
+        ("synthetic/text-256k".into(), synthetic_text(256 * 1024)),
+        ("synthetic/random-64k".into(), synthetic_random(64 * 1024)),
+        ("synthetic/zeros-64k".into(), vec![0u8; 64 * 1024]),
+    ];
+    for path in files {
+        let data = read_input(path)?;
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
+        corpora.push((escape_label(name), data));
+    }
+
+    let opts = CompressOptions::default();
+
+    println!("# PPMO measurement");
+    println!();
+    println!(
+        "`openpresser measure --iters {iters}` on {} corpora. Each row is the \
+         average of {iters} runs; numbers are machine-specific — compare \
+         deltas between runs on the same host, not absolute values.",
+        corpora.len()
+    );
+    println!();
+    println!("| Corpus | Bytes | Packed | Ratio | Compress MB/s | Decompress MB/s |");
+    println!("|---|---:|---:|---:|---:|---:|");
+
+    for (label, data) in &corpora {
+        let packed = compress(data, &opts).context("compression failed")?;
+        // Untimed warm-up already done by the line above for compress; warm
+        // decompress separately so neither side pays for cold caches. The
+        // round-trip is also where measure notices a codec that returned
+        // the wrong bytes — without this check the table would still print.
+        let round_trip =
+            decompress_with_limits(&packed, &LIMITS).context("decompression failed")?;
+        anyhow::ensure!(
+            round_trip == *data,
+            "round-trip mismatch on corpus {label}: {} bytes in, {} out",
+            data.len(),
+            round_trip.len(),
+        );
+
+        let c_elapsed = time_average(iters, || {
+            compress(data, &opts).expect("warm-up already succeeded");
+        });
+        let d_elapsed = time_average(iters, || {
+            decompress_with_limits(&packed, &LIMITS).expect("warm-up already succeeded");
+        });
+
+        let ratio = if packed.is_empty() {
+            1.0
+        } else {
+            data.len() as f64 / packed.len() as f64
+        };
+        let c_mbs = throughput_mbs(data.len(), c_elapsed);
+        let d_mbs = throughput_mbs(data.len(), d_elapsed);
+        println!(
+            "| {label} | {} | {} | {ratio:.4}× | {c_mbs:.2} | {d_mbs:.2} |",
+            data.len(),
+            packed.len(),
+        );
+    }
+
+    Ok(())
+}
+
+/// Make an arbitrary string safe to sit between two `|` in a markdown table
+/// row: escape literal pipes and turn CR or LF into a space, so one column
+/// stays one column even when the user's file is called `a|b` or has a
+/// newline in its name.
+fn escape_label(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '|' => out.push_str("\\|"),
+            '\r' | '\n' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Repeating English text. The passage is the same one the Criterion
+/// benchmark uses so a measure run and a criterion run see the same input.
+fn synthetic_text(size: usize) -> Vec<u8> {
+    let text = b"The quick brown fox jumps over the lazy dog. \
+                 OpenPresser middle-out compression is revolutionary! \
+                 Silicon City Developers change the world. ";
+    let mut v = Vec::with_capacity(size);
+    while v.len() < size {
+        v.extend_from_slice(text);
+    }
+    v.truncate(size);
+    v
+}
+
+/// Deterministic SplitMix64 pseudo-random bytes. Eight bytes per call, with
+/// the full avalanche mix — close enough to incompressible that PPMO reports
+/// a ratio near 1.0, which is the honest baseline for a random stream.
+fn synthetic_random(size: usize) -> Vec<u8> {
+    let mut out = Vec::with_capacity(size);
+    let mut state: u64 = 0;
+    while out.len() < size {
+        state = state.wrapping_add(0x9E3779B97F4A7C15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58476D1CE4E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D049BB133111EB);
+        let r = z ^ (z >> 31);
+        out.extend_from_slice(&r.to_le_bytes());
+    }
+    out.truncate(size);
+    out
+}
+
+fn time_average(iters: usize, mut f: impl FnMut()) -> Duration {
+    let n = iters.max(1);
+    let start = Instant::now();
+    for _ in 0..n {
+        f();
+    }
+    start.elapsed() / n as u32
+}
+
+fn throughput_mbs(bytes: usize, elapsed: Duration) -> f64 {
+    if elapsed.is_zero() {
+        return f64::INFINITY;
+    }
+    (bytes as f64 / 1_048_576.0) / elapsed.as_secs_f64()
 }
 
 // ── Info ─────────────────────────────────────────────────────────────────
