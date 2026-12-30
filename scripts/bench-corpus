@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
 # Makes the files `docs/BENCH.md` is measured on, in target/bench-corpus/.
 #
-# Everything comes from public sources at a fixed commit, so the same bytes
-# can be made on any machine:
+# Everything comes from public sources at a fixed commit, so the input to
+# the compressor is the same on every machine: `git archive` is reproducible
+# for a commit, and `source.tar` and `docs.tar` are byte-identical across
+# platforms. `source.tar.gz` depends on the local gzip and so differs
+# between platforms; the sizes in `docs/BENCH.md` were taken on Ubuntu
+# 24.04 with its default gzip.
 #
 #   source.tar     the Rust source tree of open-play (its `crates/` folder)
 #   docs.tar       the documents of open-play (its `docs/` folder)
