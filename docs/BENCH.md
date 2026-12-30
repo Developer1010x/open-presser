@@ -147,3 +147,38 @@ Not a target: to match zstd. It uses a different kind of coding and a far
 longer memory, and nothing planned for B13 brings PPMO level with it.
 
 Each step of B13 adds a table below, made the same way on the same machine.
+
+## What each idea is worth: a count before building
+
+Before version 2 was written, a throw-away program counted the bytes each
+planned idea would take on the files, block by block, with the code lengths
+the real table builder picks. It wrote no format and is not in the
+repository; the numbers are an estimate of the blocks alone, without the
+archive's header.
+
+| File | Version 1 | gzip -6 | Distances coded | and lazy matching | and no split at the pivot | and depth 64 |
+|---|---:|---:|---:|---:|---:|---:|
+| `dickens.txt` | 349,087 | 292,348 | 318,852 | 312,157 | 305,197 | 304,414 |
+| `source.tar` | 1,753,607 | 1,368,295 | 1,527,550 | 1,502,305 | 1,459,333 | 1,450,351 |
+| `docs.tar` | 3,898,608 | 3,714,379 | 3,804,518 | 3,796,991 | 3,783,346 | 3,782,631 |
+| `source.tar.gz` | 1,363,550 | 1,346,985 | 1,350,546 | 1,350,546 | 1,350,389 | 1,350,389 |
+
+"Distances coded" is the lengths and distances in slots with extra bits, as
+DEFLATE has them, each with a Huffman table of its own, and a table header of
+two presence bitmaps and four bits for each symbol in use.
+
+What the count says:
+
+- **Coding the distances is the large one**: 9 to 13 percent off the two text
+  files.
+- **Lazy matching**: about 2 percent more.
+- **The split at the pivot costs size.** Without it the same blocks are 2.2
+  percent smaller (`dickens.txt`) and 2.9 percent smaller (`source.tar`). The
+  two halves of a block cannot copy from each other, and nothing was found
+  that the split gives back for that. Finding the pivot also takes about a
+  thousand small searches for every block.
+- **All of it together leaves PPMO 4 to 7 percent larger than gzip** on the
+  text files, and 2 percent on the documents. Target 1 above (within 3
+  percent) is not reached by these ideas alone. What gzip still has: matches
+  of three bytes (PPMO's shortest is four), and a memory that runs on across
+  the whole file where PPMO starts each 64 KiB block with nothing.
