@@ -150,6 +150,43 @@ fn the_compressor_still_makes_the_same_archives() {
     }
 }
 
+/// Archives of format version 2, made once and kept: every later build
+/// must read them, to the same bytes.
+///
+/// Unlike the archives of version 1 above, the compressor is NOT held to
+/// making these same bytes again. How it finds matches may get better; an
+/// archive made today must stay readable all the same. (Until the first
+/// release that writes version 2, the format itself may still change; then
+/// these are made again, and the commit says so.)
+#[test]
+fn archives_of_version_2_made_once_are_still_read() {
+    if packaged() {
+        return;
+    }
+    let folder = folder();
+    for (name, plain, block_size, max_depth) in cases() {
+        let file = folder.join(format!("v2-{name}.ppmo"));
+        if writing() {
+            let options = CompressOptions {
+                block_size,
+                max_depth,
+                parallel: false,
+            };
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(&file, openpresser::compress(&plain, &options).unwrap()).unwrap();
+            continue;
+        }
+        let kept = std::fs::read(&file)
+            .unwrap_or_else(|_| panic!("{} is part of the repository", file.display()));
+        assert_eq!(kept[4], 2, "{name}: not an archive of version 2");
+        assert!(
+            decompress(&kept).unwrap() == plain,
+            "{name}: decodes wrongly"
+        );
+        verify(&kept).unwrap();
+    }
+}
+
 /// The whole sample text, which is too large to keep a second time as an
 /// archive: its length and checksum are kept instead.
 #[test]
