@@ -16,10 +16,10 @@ compiles it. The library is built there without its `parallel` feature.
 
 | Target | Input | What must hold |
 |---|---|---|
-| `decompress` | any bytes, as a whole archive | `decompress_with_limits`, `verify_with_limits` and `inspect` all answer; the first two agree; what decodes is as long as its header says |
-| `decompress_block` | three bytes of expected length, then a block | an `Ok` is exactly the expected length. No checksum stands in front of a block, so every byte reaches the decoder |
+| `decompress` | any bytes, as a whole archive | `decompress_with_limits`, `verify_with_limits` and `inspect` all answer; the first two agree; what decodes is as long as its header says; `ArchiveReader`, given the same bytes as a stream, gives the same bytes or refuses too |
+| `decompress_block` | three bytes of expected length, then a block | an `Ok` is exactly the expected length. No checksum stands in front of a block, so every byte reaches the decoder. A `Decoder` kept for the whole run answers as a fresh one does |
 | `deserialise_table` | a code table, then bits | a table that is accepted can be used to read tokens, and never more of them than asked for |
-| `roundtrip` | two bytes choosing block size and depth, then data | what `compress` makes is accepted and comes back byte for byte |
+| `roundtrip` | two bytes choosing block size and depth, then data | what `compress` makes is accepted and comes back byte for byte; `ArchiveWriter` makes the same archive; `Encoder` makes the same blocks, used once or many times |
 | `structured` | one byte choosing a valid archive, then "set this byte to that value" changes | as `decompress`. The header checksum is recomputed after the changes, so they reach the code behind that check, which random bytes almost never do |
 
 What each target does is written once, in `fuzz/checks.rs`. The targets in
@@ -91,7 +91,48 @@ purpose, in both workflow files and here.
 
 ## Runs
 
-### 28 to 29 December 2026: one hour for each target, no finding
+### 29 December 2026: one hour for each target on the rebuilt codec, no finding
+
+B12 rebuilt the inside of the encoder and the decoder so that they keep their
+working memory from block to block, and added the stream reader and writer.
+The record below is for that code. The targets had by then been extended:
+every archive also goes through `ArchiveReader`, which must agree with
+`decompress`; one `Decoder` is kept for a whole run and must answer as a
+fresh one does; `roundtrip` also checks `ArchiveWriter`, `pack_block` and
+`compress_block` against the calls that take a whole input.
+
+| | |
+|---|---|
+| Code | the branch `feat/bhavana-b12-streaming` at the commit "a failed command destroys nothing, and streams that fail or stay open" (`3e8ea27`). The library and the fuzz project were not changed after it on that branch |
+| Compiler | rustc 1.103.0-nightly (087137af9 2026-12-26) |
+| Tool | cargo-fuzz 0.13.2 |
+| Machine | Linux 7.0.0-48-generic, x86_64, 8 cores, one run at a time |
+| Command | as under "How to run it", with `-max_total_time=3600`, and `-max_len=200000` for `roundtrip` |
+
+| Target | Executions | Seconds | Peak memory | Slowest input | Findings |
+|---|---|---|---|---|---|
+| `structured` | 1,001,082 | 3,601 | 373 MB | under 1 s | 0 |
+| `decompress` | 5,111,403 | 3,601 | 387 MB | under 1 s | 0 |
+| `decompress_block` | 16,334,928 | 3,601 | 384 MB | under 1 s | 0 |
+| `deserialise_table` | 34,972,913 | 3,601 | 376 MB | under 1 s | 0 |
+| `roundtrip` | 40,504 | 3,601 | 290 MB | under 1 s | 0 |
+
+57,460,830 executions in all. No crash, no timeout, no run over the memory
+limit, and no difference between a kept decoder and a fresh one, or between
+the stream reader and `decompress`. The machine did not sleep during any of
+them. Of the inputs `roundtrip` kept, 25 hold at least one full block of the
+default size.
+
+A first batch on this branch was stopped after 11 minutes, when a review
+found faults in the stream code; it had found nothing. The record above is of
+the batch started after those were fixed.
+
+After these runs `master` was joined into the branch. It brought one change to
+the decoder: the list of tokens now grows with `try_reserve`. The five targets
+were run again for one minute each on the joined code, on 30 December 2026,
+with no finding. The hour for each target has not been repeated on it.
+
+### 28 to 29 December 2026: one hour for each target on the codec before B12, no finding
 
 | | |
 |---|---|

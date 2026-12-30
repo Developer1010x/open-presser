@@ -8,7 +8,8 @@
 //! this file, so it is tried first on every later run.
 
 use openpresser::{
-    compress, decompress_with_limits, inspect, verify_with_limits, CompressOptions, DecodeLimits,
+    compress, decompress_with_limits, inspect, verify_with_limits, BlockKind, CompressOptions,
+    DecodeLimits, Decoder, Encoder,
 };
 use proptest::prelude::*;
 
@@ -76,6 +77,41 @@ proptest! {
         let restored = decompress_with_limits(&archive, &limits).unwrap();
         prop_assert!(restored == plain, "the restored bytes differ");
         verify_with_limits(&archive, &limits).unwrap();
+    }
+
+    /// Blocks of any kinds and lengths, one after another through one
+    /// encoder and one decoder that are kept: each comes back as it went
+    /// in, in both forms, and is coded as an encoder that has coded nothing
+    /// before would code it. Nothing of one block is left for the next.
+    #[test]
+    fn kept_coders_give_each_block_what_new_ones_would(
+        max_depth in 0usize..=64,
+        blocks in proptest::collection::vec(input(6000), 1..8),
+    ) {
+        let mut encoder = Encoder::new(max_depth);
+        let mut decoder = Decoder::new();
+        let (mut coded, mut fresh, mut back) = (Vec::new(), Vec::new(), vec![7u8; 3]);
+        for block in &blocks {
+            encoder.pack_block(block, &mut coded);
+            Encoder::new(max_depth).pack_block(block, &mut fresh);
+            prop_assert!(coded == fresh, "a kept encoder codes a block otherwise");
+            decoder
+                .decompress_block(BlockKind::Packed, &coded, block.len(), &mut back)
+                .unwrap();
+            prop_assert!(back == *block, "the packed block came back changed");
+
+            let kind = encoder.compress_block(block, &mut coded);
+            prop_assert!(coded.len() <= block.len());
+            decoder
+                .decompress_block(kind, &coded, block.len(), &mut back)
+                .unwrap();
+            prop_assert!(back == *block, "the block came back changed");
+
+            // The wrong length is refused, and leaves the decoder usable.
+            prop_assert!(decoder
+                .decompress_block(kind, &coded, block.len() + 1, &mut back)
+                .is_err());
+        }
     }
 
     /// One more byte of room in the limits than is needed is allowed, one

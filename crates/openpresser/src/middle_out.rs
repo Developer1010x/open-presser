@@ -1,27 +1,29 @@
 //! PPMO's "middle-out" split: pick a pivot inside a block and tokenise the
 //! two parts independently.
 //!
-//! 1. [`find_pivot`] scans the block at a stride of 64 bytes and scores each
+//! 1. [`find_pivot_with`] scans the block at a stride of 64 bytes and scores each
 //!    candidate by how much LZ matching a window of up to 512 bytes around it
 //!    yields. The highest-scoring candidate wins; the midpoint is the
 //!    fallback for blocks too small to score.
 //!
-//! 2. [`encode_bidirectional`] tokenises `block[..pivot]` and `block[pivot..]`
+//! 2. [`encode_parts`] tokenises `block[..pivot]` and `block[pivot..]`
 //!    separately, each from its own start with an empty hash chain. The two
 //!    parts share no LZ history — a copy in one cannot reach into the other.
 //!
 //! The left token count is written into the block header so the decoder can
 //! split the combined token stream without byte counting.
 
-use crate::lz::{detokenise, tokenise, HashChain, Token, MIN_MATCH};
+use crate::lz::{check_tokens, tokenise_into, write_tokens, HashChain, Token, MIN_MATCH};
 use crate::EngineError;
 
 const STRIDE: usize = 64;
 const WINDOW: usize = 512;
 const SCORE_DEPTH: usize = 8;
 
-/// Find the pivot position in `block` using a density scan.
-pub fn find_pivot(block: &[u8]) -> usize {
+/// Find the pivot position in `block` using a density scan. The chain is
+/// the caller's, emptied and used again for every window instead of made
+/// new each time.
+pub(crate) fn find_pivot_with(chain: &mut HashChain, block: &[u8]) -> usize {
     let b = block.len();
     if b <= MIN_MATCH * 2 {
         return b / 2;
@@ -36,7 +38,7 @@ pub fn find_pivot(block: &[u8]) -> usize {
         let win_end = (candidate + WINDOW / 2).min(b);
         let window = &block[win_start..win_end];
 
-        let score = score_window(window);
+        let score = score_window(chain, window);
 
         if score > best_score {
             best_score = score;
@@ -52,8 +54,8 @@ pub fn find_pivot(block: &[u8]) -> usize {
     best_pivot.clamp(MIN_MATCH, b - MIN_MATCH)
 }
 
-fn score_window(window: &[u8]) -> u64 {
-    let mut chain = HashChain::new(window.len(), SCORE_DEPTH);
+fn score_window(chain: &mut HashChain, window: &[u8]) -> u64 {
+    chain.reset(window.len(), SCORE_DEPTH);
     let mut score = 0u64;
     let mut pos = 0;
     while pos < window.len() {
@@ -68,45 +70,73 @@ fn score_window(window: &[u8]) -> u64 {
     score
 }
 
-/// Encode `block` bidirectionally.
-/// Returns `(pivot, left_tokens, right_tokens)`.
+/// The two parts of `block` as one list: the tokens of `block[..pivot]`,
+/// then those of `block[pivot..]`, added to the end of `tokens`. Returns
+/// `(pivot, number of tokens in the left part)`.
 ///
-/// `left_tokens`  covers `block[..pivot]` (forward LZ).
-/// `right_tokens` covers `block[pivot..]` (forward LZ).
-pub fn encode_bidirectional(block: &[u8], max_depth: usize) -> (usize, Vec<Token>, Vec<Token>) {
-    let pivot = find_pivot(block);
-    let left_tokens = tokenise(&block[..pivot], max_depth);
-    let right_tokens = tokenise(&block[pivot..], max_depth);
-    (pivot, left_tokens, right_tokens)
+/// The chain and the list are the caller's, used again from block to block.
+pub(crate) fn encode_parts(
+    chain: &mut HashChain,
+    block: &[u8],
+    max_depth: usize,
+    tokens: &mut Vec<Token>,
+) -> (usize, usize) {
+    let before = tokens.len();
+    let pivot = find_pivot_with(chain, block);
+    tokenise_into(chain, &block[..pivot], max_depth, tokens);
+    let left_count = tokens.len() - before;
+    tokenise_into(chain, &block[pivot..], max_depth, tokens);
+    (pivot, left_count)
 }
 
-/// Decode back into the original block.
+/// Decode the two parts back into the original block, in a buffer of the
+/// caller's, which is emptied first and holds exactly the block afterwards.
 ///
 /// The left tokens must make exactly `pivot` bytes and the right tokens the
 /// rest. Each part is decoded on its own: a copy in the right part cannot
 /// reach into the left part.
-pub fn decode_bidirectional(
+///
+/// Both parts are judged in full before a byte of room is asked for, and
+/// the room is asked for in the way that can say no.
+pub(crate) fn decode_parts(
     pivot: usize,
     left_tokens: &[Token],
     right_tokens: &[Token],
     original_len: usize,
-) -> Result<Vec<u8>, EngineError> {
+    out: &mut Vec<u8>,
+) -> Result<(), EngineError> {
+    out.clear();
     let Some(right_len) = original_len.checked_sub(pivot) else {
         return Err(EngineError::LengthMismatch);
     };
-    let mut out = detokenise(left_tokens, pivot)?;
-    let right = detokenise(right_tokens, right_len)?;
-    // The left part was given room for itself alone. Room for the right
-    // part is asked for in the way that can say no, as in `detokenise`.
-    out.try_reserve_exact(right.len())
+    check_tokens(left_tokens, pivot)?;
+    check_tokens(right_tokens, right_len)?;
+    out.try_reserve_exact(original_len)
         .map_err(|_| EngineError::LimitExceeded)?;
-    out.extend_from_slice(&right);
-    Ok(out)
+    write_tokens(left_tokens, out);
+    // The right part starts its own history where the left part ends.
+    write_tokens(right_tokens, out);
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn find_pivot(block: &[u8]) -> usize {
+        find_pivot_with(&mut HashChain::new(WINDOW, SCORE_DEPTH), block)
+    }
+
+    /// The two parts of `block` coded and decoded again.
+    fn there_and_back(block: &[u8]) -> Vec<u8> {
+        let mut chain = HashChain::new(0, 32);
+        let mut tokens = Vec::new();
+        let (pivot, left_count) = encode_parts(&mut chain, block, 32, &mut tokens);
+        let (left, right) = tokens.split_at(left_count);
+        let mut out = vec![0xEE; 3]; // not empty: `decode_parts` empties it
+        decode_parts(pivot, left, right, block.len(), &mut out).unwrap();
+        out
+    }
 
     #[test]
     fn pivot_uniform_block() {
@@ -124,8 +154,7 @@ mod tests {
     #[test]
     fn round_trip_small() {
         let block = b"hello world hello world!!".to_vec();
-        let (pivot, left, right) = encode_bidirectional(&block, 32);
-        let recovered = decode_bidirectional(pivot, &left, &right, block.len()).unwrap();
+        let recovered = there_and_back(&block);
         assert_eq!(recovered, block);
     }
 
@@ -137,16 +166,14 @@ mod tests {
             block.extend_from_slice(text);
         }
         block.truncate(131072);
-        let (pivot, left, right) = encode_bidirectional(&block, 32);
-        let recovered = decode_bidirectional(pivot, &left, &right, block.len()).unwrap();
+        let recovered = there_and_back(&block);
         assert_eq!(recovered, block);
     }
 
     #[test]
     fn round_trip_zeros() {
         let block = vec![0u8; 65536];
-        let (pivot, left, right) = encode_bidirectional(&block, 32);
-        let recovered = decode_bidirectional(pivot, &left, &right, block.len()).unwrap();
+        let recovered = there_and_back(&block);
         assert_eq!(recovered, block);
     }
 
@@ -160,8 +187,7 @@ mod tests {
             i.hash(&mut h);
             block.push(h.finish() as u8);
         }
-        let (pivot, left, right) = encode_bidirectional(&block, 32);
-        let recovered = decode_bidirectional(pivot, &left, &right, block.len()).unwrap();
+        let recovered = there_and_back(&block);
         assert_eq!(recovered, block);
     }
 }

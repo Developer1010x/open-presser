@@ -30,9 +30,16 @@ pub enum Token {
 
 /// Hash chain over a slice of bytes, used to find previous positions whose
 /// first four bytes match a current position.
+///
+/// A chain can be emptied with [`reset`](Self::reset) and used for the next
+/// piece of data. That costs as much as was put into it, not the whole
+/// table, and takes no memory after the first use of that size.
 pub struct HashChain {
     head: Vec<u32>, // head[hash] = most recent position
     next: Vec<u32>, // next[pos]  = previous position with same hash (0 = none)
+    /// The buckets of `head` written since the chain was last empty: what
+    /// `reset` has to put back. At most one entry for each bucket.
+    touched: Vec<u32>,
     max_depth: usize,
 }
 
@@ -43,8 +50,32 @@ impl HashChain {
         HashChain {
             head: vec![u32::MAX; HASH_SIZE],
             next: vec![u32::MAX; data_len.max(1)],
+            touched: Vec::with_capacity(HASH_SIZE),
             max_depth,
         }
+    }
+
+    /// Make room for data of up to `data_len` positions now, so that no
+    /// later [`reset`](Self::reset) for that much or less has to.
+    pub(crate) fn reserve(&mut self, data_len: usize) {
+        if self.next.len() < data_len {
+            self.next.resize(data_len, u32::MAX);
+        }
+    }
+
+    /// Empty the chain, for a new piece of data of up to `data_len`
+    /// positions and lookups of at most `max_depth` steps.
+    pub fn reset(&mut self, data_len: usize, max_depth: usize) {
+        for &bucket in &self.touched {
+            self.head[bucket as usize] = u32::MAX;
+        }
+        self.touched.clear();
+        // `next` is not cleared: an entry is written when its position is
+        // inserted, and only inserted positions are ever followed.
+        if self.next.len() < data_len {
+            self.next.resize(data_len, u32::MAX);
+        }
+        self.max_depth = max_depth;
     }
 
     fn hash4(data: &[u8], pos: usize) -> usize {
@@ -60,6 +91,10 @@ impl HashChain {
     pub fn insert(&mut self, data: &[u8], pos: usize) {
         let h = Self::hash4(data, pos);
         let prev = self.head[h];
+        if prev == u32::MAX {
+            // First position in this bucket since the chain was empty.
+            self.touched.push(h as u32);
+        }
         self.next[pos] = prev;
         self.head[h] = pos as u32;
     }
@@ -121,6 +156,19 @@ impl HashChain {
 pub fn tokenise(data: &[u8], max_depth: usize) -> Vec<Token> {
     let mut chain = HashChain::new(data.len(), max_depth);
     let mut tokens = Vec::with_capacity(data.len() / 2 + 16);
+    tokenise_into(&mut chain, data, max_depth, &mut tokens);
+    tokens
+}
+
+/// [`tokenise`] with a chain and a token list of the caller's, both used
+/// again from block to block. The tokens are added to the end of `tokens`.
+pub(crate) fn tokenise_into(
+    chain: &mut HashChain,
+    data: &[u8],
+    max_depth: usize,
+    tokens: &mut Vec<Token>,
+) {
+    chain.reset(data.len(), max_depth);
     let mut pos = 0;
 
     while pos < data.len() {
@@ -143,8 +191,6 @@ pub fn tokenise(data: &[u8], max_depth: usize) -> Vec<Token> {
             pos += 1;
         }
     }
-
-    tokens
 }
 
 /// Decode a token stream back into bytes: exactly `expected_len` of them.
@@ -160,8 +206,23 @@ pub fn tokenise(data: &[u8], max_depth: usize) -> Vec<Token> {
 /// byte. If that much memory cannot be had, the answer is
 /// [`EngineError::LimitExceeded`], not a stopped program.
 pub fn detokenise(tokens: &[Token], expected_len: usize) -> Result<Vec<u8>, EngineError> {
-    // First pass: nothing is written. `made` is how many bytes there would
-    // be before each token, which is all a copy needs to be judged by.
+    check_tokens(tokens, expected_len)?;
+    let mut out = Vec::new();
+    out.try_reserve_exact(expected_len)
+        .map_err(|_| EngineError::LimitExceeded)?;
+    write_tokens(tokens, &mut out);
+    Ok(out)
+}
+
+/// Judges every token without writing a byte: whether these tokens, decoded
+/// from an empty start, make exactly `expected_len` bytes, with every copy
+/// between [`MIN_MATCH`] and [`MAX_MATCH`] bytes long and starting inside
+/// what would exist before it.
+///
+/// After `Ok`, [`write_tokens`] with the same tokens cannot fail.
+pub(crate) fn check_tokens(tokens: &[Token], expected_len: usize) -> Result<(), EngineError> {
+    // `made` is how many bytes there would be before each token, which is
+    // all a copy needs to be judged by.
     let mut made: usize = 0;
     for tok in tokens {
         let makes = match tok {
@@ -185,12 +246,17 @@ pub fn detokenise(tokens: &[Token], expected_len: usize) -> Result<Vec<u8>, Engi
     if made != expected_len {
         return Err(EngineError::LengthMismatch);
     }
+    Ok(())
+}
 
-    let mut out = Vec::new();
-    out.try_reserve_exact(expected_len)
-        .map_err(|_| EngineError::LimitExceeded)?;
-
-    // Second pass: every token was found good above, so this cannot fail.
+/// Adds what `tokens` make to the end of `out`. The tokens must have passed
+/// [`check_tokens`], and `out` must have the room: nothing is checked here
+/// and no memory is asked for.
+///
+/// A copy reaches back only into what THIS call has added: where `out`
+/// stood when the call began is the start of history, so a second part
+/// written after a first cannot copy from it.
+pub(crate) fn write_tokens(tokens: &[Token], out: &mut Vec<u8>) {
     for tok in tokens {
         match tok {
             Token::Literal(b) => out.push(*b),
@@ -204,7 +270,6 @@ pub fn detokenise(tokens: &[Token], expected_len: usize) -> Result<Vec<u8>, Engi
             }
         }
     }
-    Ok(out)
 }
 
 #[cfg(test)]

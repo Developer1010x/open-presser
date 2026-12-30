@@ -72,8 +72,8 @@ The CLI binary is produced at `target/release/openpresser`.
 ## CLI usage
 
 ```sh
-# Compress (tune block size, search depth, parallelism)
-openpresser compress  input.txt  output.ppmo [--block-kb 64] [--depth 32] [--no-parallel]
+# Compress (tune block size and search depth)
+openpresser compress  input.txt  output.ppmo [--block-kb 64] [--depth 32]
 
 # Decompress
 openpresser decompress output.ppmo restored.txt
@@ -104,9 +104,38 @@ without decompressing anything. It does not check the block payloads.
 `openpresser verify` performs a complete integrity pass: it decompresses every
 block, compares each block's CRC32 against the stored value, and confirms the
 reconstructed length matches the header. It keeps only one decoded block at a
-time rather than the whole output, although the CLI reads the whole archive into
-memory. It is a check against accidental damage, not tampering: see
+time rather than the whole output. It is a check against accidental damage, not tampering: see
 [Limitations](#limitations).
+
+`compress`, `decompress`, `verify` and `info` hold one block of the file in
+memory at a time, whatever its length: a 1 GiB file is compressed in under
+2 MB and restored in under 1 MB (see [docs/DESIGN.md](docs/DESIGN.md#memory)).
+`compress` runs on one thread; `--no-parallel` is still accepted and changes
+nothing. `bench` and `score` read the file whole.
+
+`compress` and `decompress` do their work in a file of their own, beside the
+output, and copy the result into the output only when it is whole. A command
+that fails has not touched the output; and the output is written into, not
+replaced, so its permissions and links stay. It costs room on the disk for
+the result a second time while the command runs. `decompress` to a device or
+a pipe writes straight to it.
+
+The input and the output may not be the same file, by any name (the same
+path, a link, a second name of the file): the command refuses and changes
+nothing. On Windows a second name of a file (a hard link) is not seen.
+
+The last step, the copy into the output, is not done in one stroke. What is
+true if it is cut short:
+
+- **The copy fails** (the disk filled up): the file the work was done in is
+  the whole result. It is kept, and the error says where it is.
+- **The command is killed, or the power goes, during the copy**: the output
+  is incomplete. The input is whole, since it is never the output, and the
+  file the work was done in is still there, named
+  `.openpresser-<number>-<number>.tmp`, beside the output; nothing removes
+  it or says so. Run the command again.
+- When the copy is done, the command waits until the system says the bytes
+  are on the disk before it removes its own file.
 
 ## Library usage
 
@@ -128,13 +157,68 @@ println!("{} bytes -> {} bytes", meta.original_size, meta.compressed_size);
 verify(&compressed).unwrap();
 ```
 
+### One block at a time
+
+`compress` and `decompress` take a whole input and give a whole output. For
+anything long, or anything that arrives in pieces, there are two more ways in.
+
+**Streams**, for an archive as a file or anything else that can seek:
+
+```rust
+use std::io::{Cursor, Read, Write};
+use openpresser::{ArchiveReader, ArchiveWriter, CompressOptions};
+
+let plain = b"one block in memory at a time. ".repeat(100);
+
+// The length is given first: the header of an archive holds it.
+let output = Cursor::new(Vec::new());
+let mut writer = ArchiveWriter::new(output, plain.len() as u64, &CompressOptions::default()).unwrap();
+writer.write_all(&plain).unwrap();
+let archive = writer.finish().unwrap().into_inner();
+
+let mut back = Vec::new();
+ArchiveReader::new(&archive[..]).unwrap().read_to_end(&mut back).unwrap();
+assert_eq!(back, plain);
+```
+
+These write and read the same archives as `compress` and `decompress`, byte
+for byte. `compress_stream` and `decompress_stream` do the loop for you.
+
+A reader takes its input to be the archive and nothing else, and reads to
+its end to make sure. For a connection that stays open or carries more after
+the archive, make it with `.stopping_at_its_end()`: it then reads exactly the
+archive's bytes.
+
+**Blocks**, for a caller with a framing of its own, such as a file transfer
+that sends one block and then the next:
+
+```rust
+use openpresser::{BlockKind, Decoder, Encoder};
+
+let mut encoder = Encoder::new(32);
+let mut decoder = Decoder::new();
+let (mut coded, mut back) = (Vec::new(), Vec::new());
+
+for block in [&b"abracadabra abracadabra abracadabra"[..], &[7u8, 1, 9]] {
+    let kind = encoder.compress_block(block, &mut coded);
+    // Send `kind`, `block.len()` and `coded`. The other side does:
+    decoder.decompress_block(kind, &coded, block.len(), &mut back).unwrap();
+    assert_eq!(back, block);
+}
+```
+
+A block that would not get smaller comes back as `BlockKind::Stored`, the
+plain bytes as they are, so data that does not compress never grows. Both
+types take their working memory at the first block and keep it: a later
+block of that length or shorter takes none.
+
 ### `CompressOptions`
 
 | Field        | Default | Meaning                                        |
 |--------------|---------|------------------------------------------------|
 | `block_size` | `65536` | Block size in bytes.                           |
 | `max_depth`  | `32`    | Hash-chain entries examined per position.      |
-| `parallel`   | `true`  | Compress blocks in parallel via `rayon`.       |
+| `parallel`   | `true`  | Compress blocks in parallel via `rayon`. Used by `compress` only: the stream writer and `Encoder` take one block at a time. |
 
 The first chain entry examined is the current position itself, so a depth of 0 or
 1 finds no matches.
@@ -150,10 +234,9 @@ use openpresser::{compress, decompress_with_limits, DecodeLimits, EngineError};
 
 let received = compress(b"abc", &Default::default()).unwrap();
 
-let limits = DecodeLimits {
-    max_block_bytes: 64 * 1024,          // the largest block, decoded
-    max_total_bytes: 10 * 1024 * 1024,   // the largest archive, decoded
-};
+// The largest block and the largest archive, both as decoded,
+// and the most blocks one archive may have.
+let limits = DecodeLimits::new(64 * 1024, 10 * 1024 * 1024).with_max_blocks(4096);
 match decompress_with_limits(&received, &limits) {
     Ok(bytes) => { /* use them */ }
     Err(EngineError::LimitExceeded) => { /* larger than allowed */ }
@@ -161,8 +244,8 @@ match decompress_with_limits(&received, &limits) {
 }
 ```
 
-`decompress` and `verify` use `DecodeLimits::default()`: 16 MiB a block and
-1 GiB an archive. `DecodeLimits::UNLIMITED` is for input the caller made or
+`decompress` and `verify` use `DecodeLimits::default()`: 16 MiB a block,
+1 GiB an archive, and about a million blocks. `DecodeLimits::UNLIMITED` is for input the caller made or
 trusts; the command line tool uses it. No error carries anything read from
 the input.
 

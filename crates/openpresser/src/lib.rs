@@ -29,6 +29,7 @@
 #![forbid(unsafe_code)]
 
 pub mod block;
+pub mod codec;
 pub mod compress;
 pub mod decompress;
 pub mod format;
@@ -36,10 +37,13 @@ pub mod huffman;
 pub mod info;
 pub mod lz;
 pub(crate) mod middle_out;
+pub mod stream;
 
+pub use codec::{BlockKind, Decoder, Encoder};
 pub use compress::{compress, CompressOptions};
 pub use decompress::{decompress, decompress_with_limits, DecodeLimits};
 pub use info::{inspect, verify, verify_with_limits, ArchiveInfo};
+pub use stream::{compress_stream, decompress_stream, ArchiveReader, ArchiveWriter};
 
 use thiserror::Error;
 

@@ -18,7 +18,7 @@
 
 use crate::{
     decompress::{for_each_block, DecodeLimits},
-    format::read_header,
+    format::{read_header, PpmoHeader},
     EngineError,
 };
 
@@ -57,28 +57,32 @@ pub struct ArchiveInfo {
 /// is read. Use [`verify`] for a full integrity check.
 pub fn inspect(input: &[u8]) -> Result<ArchiveInfo, EngineError> {
     let (header, _directory, _data_offset) = read_header(input)?;
+    Ok(ArchiveInfo::of(&header, input.len() as u64))
+}
 
-    let compressed_size = input.len() as u64;
-    let original_size = header.original_size;
-
-    let (ratio, space_saving) = if original_size == 0 || compressed_size == 0 {
-        (1.0, 0.0)
-    } else {
-        let ratio = original_size as f64 / compressed_size as f64;
-        let saving = 1.0 - (compressed_size as f64 / original_size as f64);
-        (ratio, saving)
-    };
-
-    Ok(ArchiveInfo {
-        version: crate::format::VERSION,
-        parallel: header.flags & crate::format::FLAG_PARALLEL != 0,
-        block_count: header.block_count,
-        original_size,
-        block_size: header.block_size,
-        compressed_size,
-        ratio,
-        space_saving,
-    })
+impl ArchiveInfo {
+    /// What a checked header says, for an archive of `compressed_size`
+    /// bytes in all.
+    pub(crate) fn of(header: &PpmoHeader, compressed_size: u64) -> Self {
+        let original_size = header.original_size;
+        let (ratio, space_saving) = if original_size == 0 || compressed_size == 0 {
+            (1.0, 0.0)
+        } else {
+            let ratio = original_size as f64 / compressed_size as f64;
+            let saving = 1.0 - (compressed_size as f64 / original_size as f64);
+            (ratio, saving)
+        };
+        ArchiveInfo {
+            version: crate::format::VERSION,
+            parallel: header.flags & crate::format::FLAG_PARALLEL != 0,
+            block_count: header.block_count,
+            original_size,
+            block_size: header.block_size,
+            compressed_size,
+            ratio,
+            space_saving,
+        }
+    }
 }
 
 /// Fully verify the integrity of a PPMO archive, within the default

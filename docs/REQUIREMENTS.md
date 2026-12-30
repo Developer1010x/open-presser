@@ -20,7 +20,7 @@ comparison of that codec with gzip and zstd.
 |----|--------------------|-------------------|
 | F1 | Compress a buffer or file into a PPMO archive | `openpresser/src/compress.rs`, `block.rs`; `cli/src/main.rs` (`compress`) |
 | F2 | Restore the original bytes from an archive | `openpresser/src/decompress.rs`; CLI `decompress` |
-| F3 | Let the user set block size, search depth and parallelism | `CompressOptions` in `compress.rs`; `--block-kb`, `--depth`, `--no-parallel` |
+| F3 | Let the user set block size, search depth and parallelism | `CompressOptions` in `compress.rs`; `--block-kb`, `--depth`. The command line tool compresses on one thread; `--no-parallel` is accepted and changes nothing |
 | F4 | Report archive metadata without decoding blocks | `inspect` in `openpresser/src/info.rs`; CLI `info` |
 | F5 | Verify every block of an archive | `verify` in `info.rs`; CLI `verify` |
 | F6 | Reject a bad magic number, version or header checksum | `read_header` in `openpresser/src/format.rs` |
@@ -37,6 +37,7 @@ Paths are relative to `crates/`.
 | N3 | Blocks can be compressed in parallel with the same restored output | `parallel_equals_sequential` in `tests/roundtrip.rs` |
 | N4 | Compression speed and ratio can be measured | `openpresser bench`; `cargo bench -p openpresser`. No target values are set |
 | N5 | Safe handling of untrusted archives | Hand-made hostile inputs in `tests/hostile.rs`, `DecodeLimits` in `tests/limits.rs`, memory measured in `tests/alloc.rs`, property tests in `tests/properties.rs`, and five fuzz targets run for an hour each with no finding (`docs/FUZZING.md`). 64-bit Linux only |
+| N6 | A long input is coded in memory that does not grow with its length | `Encoder`, `Decoder`, `ArchiveWriter`, `ArchiveReader`. `tests/steady.rs` (no request for memory after the first block) and `tests/memory.rs` (the most held, for 1 MiB, 6 MiB and, run by hand, 1 GiB: `docs/DESIGN.md`, Memory) |
 
 ## Environment
 
@@ -53,6 +54,7 @@ The code does not provide:
 
 - encryption or authentication;
 - archives of several files or directories, or file metadata;
-- streaming: inputs and archives are held in memory;
+- an archive written without knowing the length of the input first, or to an output that cannot seek: the format puts the block directory in front of the blocks;
+- blocks kept as plain bytes inside an archive: the format has no mark for them (`Encoder` gives them to a caller with a framing of its own);
 - parallel decompression;
 - compatibility with gzip, zstd or other formats.
