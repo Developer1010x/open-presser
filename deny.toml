@@ -16,6 +16,9 @@ allow = [
     "Apache-2.0",
     # unicode-ident
     "Unicode-3.0",
+    # zstd, zstd-safe, zstd-sys (weissman only, does not publish)
+    "BSD-2-Clause",
+    "BSD-3-Clause",
 ]
 
 [bans]
