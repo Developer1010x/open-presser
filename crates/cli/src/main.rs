@@ -14,7 +14,7 @@ use clap::{Parser, Subcommand};
 use indicatif::{ProgressBar, ProgressStyle};
 use openpresser::{
     compress, compress_stream, decompress_stream, decompress_with_limits, ArchiveInfo,
-    ArchiveReader, CompressOptions, DecodeLimits,
+    ArchiveReader, CompressOptions, DecodeLimits, EngineError,
 };
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
@@ -148,43 +148,55 @@ fn cmd_compress(input: &Path, output: &Path, block_kb: usize, depth: usize) -> R
     compress(&[], &opts).context("compression failed")?;
 
     let reading = || format!("reading {}", input.display());
-    let mut source = File::open(input).with_context(reading)?;
     // An archive holds the length of its input in its header, so it must be
     // known before the first byte is compressed. An ordinary file says how
-    // long it is. Anything else (a pipe, `/dev/stdin`) is copied to a file
-    // of our own first, which is how its length is learnt. So is a file
-    // that says it is empty: some that say so are not (those under `/proc`
-    // are made as they are read), and an empty one costs nothing to copy.
-    let about = source.metadata().with_context(reading)?;
-    let mut spooled;
-    let length = if about.is_file() && about.len() > 0 {
-        about.len()
-    } else {
-        spooled = Scratch::near(output)?;
-        let length = std::io::copy(&mut source, spooled.file()).with_context(reading)?;
-        spooled.rewind()?;
-        source = spooled.take_file();
-        length
-    };
-
-    let pb = progress_bar(length, "Compressing");
+    // long it is, and is believed unless it says it is empty: some files
+    // that say so are not (those under `/proc` are made as they are read),
+    // and an empty one costs nothing to copy.
+    let about = std::fs::metadata(input).with_context(reading)?;
+    let mut believe = about.is_file() && about.len() > 0;
     let start = Instant::now();
 
-    // The archive is made in a file of our own, one block of the input in
-    // memory at a time. Bytes added to the input after its length was read
-    // are not part of it.
-    let mut made = Scratch::near(output)?;
-    let compressed = compress_stream(
-        pb.wrap_read(BufReader::new(source).take(length)),
-        length,
-        BufWriter::new(made.file()),
-        &opts,
-    )
-    .context("compression failed")?;
+    let (mut made, length, compressed) = loop {
+        let mut source = File::open(input).with_context(reading)?;
+        // What is not believed (a pipe, `/dev/stdin`, and the files above)
+        // is copied to a file of our own first, which is how its length is
+        // learnt.
+        let mut spooled;
+        let length = if believe {
+            about.len()
+        } else {
+            spooled = Scratch::near(output)?;
+            let length = std::io::copy(&mut source, spooled.file()).with_context(reading)?;
+            spooled.rewind()?;
+            source = spooled.take_file();
+            length
+        };
+
+        let pb = progress_bar(length, "Compressing");
+        // The archive is made in a file of our own, one block of the input
+        // in memory at a time. Bytes added to the input after its length
+        // was read are not part of it.
+        let mut made = Scratch::near(output)?;
+        let done = compress_stream(
+            pb.wrap_read(BufReader::new(source).take(length)),
+            length,
+            BufWriter::new(made.file()),
+            &opts,
+        );
+        pb.finish_and_clear();
+        match done {
+            Ok(compressed) => break (made, length, compressed),
+            // A file that gave fewer bytes than it said it has: some do
+            // (those under `/sys` say 4096 whatever they hold). It is read
+            // again, this time copied first, for what is really in it.
+            Err(EngineError::LengthMismatch) if believe => believe = false,
+            Err(error) => return Err(error).context("compression failed"),
+        }
+    };
     // Only a finished archive reaches the output.
     made.copy_to(output)?;
     let elapsed = start.elapsed();
-    pb.finish_and_clear();
 
     let ratio = length as f64 / compressed as f64;
     let speed = (length as f64 / 1_048_576.0) / elapsed.as_secs_f64();
@@ -502,7 +514,11 @@ impl Scratch {
     /// that is a device or a pipe, whose folder is no place for files, in
     /// that folder at once.
     fn near(output: &Path) -> Result<Self> {
-        let beside = match output.parent() {
+        // Beside the file the output really is: a link (`/dev/stdout` sent
+        // to a file is one) is followed first, or the folder would be the
+        // link's, which may be a small one held in memory.
+        let real = std::fs::canonicalize(output).unwrap_or_else(|_| output.to_path_buf());
+        let beside = match real.parent() {
             Some(folder) if !folder.as_os_str().is_empty() => folder.to_path_buf(),
             _ => PathBuf::from("."),
         };

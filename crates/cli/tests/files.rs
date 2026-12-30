@@ -405,6 +405,25 @@ fn a_file_that_says_it_is_empty_is_read_all_the_same() {
     let text = std::fs::read_to_string(&back).unwrap();
     assert!(text.contains("Name:\topenpresser"), "{text:?}");
 
+    // The other way round: a file that says it holds more than it does.
+    // Those under `/sys` say 4096 bytes whatever is in them.
+    let source = Path::new("/sys/devices/system/cpu/online");
+    if let Ok(real) = std::fs::read(source) {
+        if (real.len() as u64) < std::fs::metadata(source).unwrap().len() {
+            assert!(
+                run(&["compress".as_ref(), source.as_ref(), packed.as_ref()])
+                    .status
+                    .success()
+            );
+            assert!(
+                run(&["decompress".as_ref(), packed.as_ref(), back.as_ref()])
+                    .status
+                    .success()
+            );
+            assert_eq!(std::fs::read(&back).unwrap(), real);
+        }
+    }
+
     // And a file that really is empty gives an archive of nothing.
     let empty = folder.join("empty");
     std::fs::write(&empty, b"").unwrap();
